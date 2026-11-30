@@ -4776,10 +4776,12 @@ body.pure-mode .chat-msg.thinking {
   animation: lingxi-progress-shuttle 1.6s ease-in-out infinite;
 }
 @keyframes lingxi-progress-shuttle {
-  0%   { left: -35%; }
-  50%  { left: 100%; }
-  50.01% { left: 100%; transform: scaleX(-1); }
-  100% { left: -35%; transform: scaleX(-1); }
+  /* 用 transform 代替 left：改 left 每帧都要重新布局（主线程），一个常驻的不确定进度条
+     就能把 renderer 主线程吃到接近 100%，所有点击/输入都跟着变卡。transform 走合成器，
+     布局一次都不用重算。 */
+  0%   { transform: translateX(-100%); }
+  50%  { transform: translateX(286%); }
+  100% { transform: translateX(-100%); }
 }
 
 /* 纯净模式下进度条要可见（不被 pure-mode 的隐藏规则误伤）—— 它本身不在 chat-stream 内，
@@ -4920,7 +4922,6 @@ body.pure-mode .chat-progress.hidden { display: none; }
   position: absolute;
   height: 100%;
   width: 35%;
-  left: -35%;
   background: linear-gradient(90deg,
     rgba(26, 109, 255, 0) 0%,
     var(--primary) 50%,

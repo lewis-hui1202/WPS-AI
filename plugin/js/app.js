@@ -1146,43 +1146,74 @@
       doc.__wpsFocusReleaseCleanup = null;
     };
     const activeElement = () => doc.activeElement || document.activeElement;
-    const release = () => {
-      let ok = false;
-      // 跨平台尽力：CommandBars.ReleaseFocus 在 Windows / Linux 桌面版 WPS 上有，但不同平台 app 对象
-      // 的取法不一（有时 getApplicationSync 拿到的那个没挂 CommandBars）。逐个候选 app 都试一遍，
-      // 任一成功即释放主窗口 OS 键盘焦点 —— 这样 Windows 之外（Linux，以及有该 API 的 mac 版本）也能覆盖。
-      const tryReleaseOn = (a) => {
-        try {
-          if (a && a.CommandBars && typeof a.CommandBars.ReleaseFocus === "function") {
-            a.CommandBars.ReleaseFocus();
-            return true;
-          }
-        } catch (e) {}
-        return false;
+
+    // ⚠ 性能：以前每次 release() 都重新走 getApplicationSync()，而它内部会对着 COM 对象逐个
+    // 试 ActivePDF / ActiveWorkbook / ActivePresentation / ActiveDocument / Workbooks / Documents…
+    // 十几个属性 —— 每个属性都是一次**同步跨进程调用**（Linux 上单次几十~上百 ms）。
+    // 一次点击里 pointerdown + focusin 会各来一遍，点一下输入框就要等 2~3 秒；主线程被占满的
+    // 这段时间里输入法组词状态会被打断（拼音直接消失）。
+    // 这里改成：app 句柄只解析一次、ReleaseFocus 能力只探测一次，之后每次释放只剩 1 次 COM 调用，
+    // 再用 400ms 去重把同一次点击产生的多个事件收敛成一次。
+    let releaseApp = null;
+    let releaseResolved = false;      // 候选句柄是否已解析完
+    let releaseFocusAvailable = false;
+    let lastReleaseAt = 0;
+    // 解析候选 app 句柄，挑第一个真正挂了 CommandBars.ReleaseFocus 的（和旧实现的多候选
+    // 兜底语义一致），之后一直复用，不再碰 COM。
+    const resolveReleaseApp = () => {
+      if (releaseResolved) return releaseApp;
+      const candidates = [];
+      const push = (getter) => {
+        try { const a = getter(); if (a && candidates.indexOf(a) < 0) candidates.push(a); } catch (e) {}
       };
-      try {
-        ok = tryReleaseOn(global.WpsAiAddon?.getApplicationSync?.())
-          || tryReleaseOn(global.Application)
-          || tryReleaseOn(global.wps?.Application)
-          || tryReleaseOn(typeof global.wps?.WpsApplication === "function" ? global.wps.WpsApplication() : null);
-      } catch (e) {}
-      // 一次性诊断：打印当前平台到底有没有 ReleaseFocus —— mac 上若始终 released=false，说明该版本
-      // WPS 不暴露此 API，双份粘贴需要另找 mac 专用的焦点释放途径（请把这行日志回报）。
+      push(() => global.WpsAiAddon?.getApplicationSync?.());
+      push(() => global.Application);
+      push(() => global.wps?.Application);
+      push(() => (typeof global.wps?.WpsApplication === "function" ? global.wps.WpsApplication() : null));
+      for (const app of candidates) {
+        let has = false;
+        try { has = !!(app.CommandBars && typeof app.CommandBars.ReleaseFocus === "function"); } catch (e) { has = false; }
+        if (has) { releaseApp = app; releaseFocusAvailable = true; break; }
+      }
+      if (!releaseApp && candidates.length) { releaseApp = candidates[0]; releaseFocusAvailable = false; }
+      // 有候选就定案；一个候选都没有（宿主还没准备好）留到下次再试。
+      releaseResolved = candidates.length > 0;
+      return releaseApp;
+    };
+    const release = (force) => {
+      const now = Date.now();
+      // 去重：一次点击会依次派发 pointerdown / focusin / click，同批只释放一次。
+      // force=true 用于编辑快捷键（Ctrl+V 等）——它是真正决定"粘贴会不会双份"的时机，
+      // 不能被前面的 pointerdown 去重掉。
+      if (!force && now - lastReleaseAt < 400) return releaseFocusAvailable;
+      lastReleaseAt = now;
+      const t0 = (global.performance?.now?.() ?? now);
+      const app = resolveReleaseApp();
+      if (!app) return false;
+      let ok = false;
+      if (releaseFocusAvailable) {
+        try { app.CommandBars.ReleaseFocus(); ok = true; } catch (e) { ok = false; }
+      }
+      // 一次性诊断（每平台一次）：这版本到底有没有 ReleaseFocus。
       if (!global.__lingxiFocusDiagLogged) {
         global.__lingxiFocusDiagLogged = true;
         try {
-          const a = global.WpsAiAddon?.getApplicationSync?.() || global.Application || null;
           console.log("[lingxi] focus-release 诊断:", {
-            hasApp: !!a,
-            hasCommandBars: !!(a && a.CommandBars),
-            hasReleaseFocus: !!(a && a.CommandBars && typeof a.CommandBars.ReleaseFocus === "function"),
+            hasApp: true,
+            hasReleaseFocus: releaseFocusAvailable,
             released: ok,
             ua: (navigator.userAgent || "").slice(0, 80)
           });
         } catch (e) {}
       }
-      // 补一手：让 WebView 窗口抢回 OS 键盘焦点（ReleaseFocus 不存在/不生效时的兜底，mac WKWebView 上常无效但无害）
-      try { if (typeof window.focus === "function") window.focus(); } catch (e) {}
+      const cost = (global.performance?.now?.() ?? Date.now()) - t0;
+      // 只在开发环境记录真正离谱的慢调用，避免日志本身变成负担。
+      if (cost > 150) {
+        try { devLog("focus-release", "ReleaseFocus 偏慢", { ms: Math.round(cost), available: releaseFocusAvailable }); } catch (e) {}
+      }
+      // 注意：这里**不再**调 window.focus()。以前每次点击都抢一次窗口焦点，正好打断
+      // 输入框刚建立的输入法（IME）会话，拼音/候选词直接消失。真正需要它的地方只有
+      // Ctrl+V 那条路径，那里单独调用（见下面的 keydown 处理）。
       return ok;
     };
     const isEditable = (el) => {
@@ -1329,11 +1360,21 @@
       }
     });
 
+    // 输入控件获得焦点：先让主窗口让出 OS 键盘焦点（Windows 上这条是 Ctrl+V 不被左侧文档截获的
+    // 关键）。release() 内部已缓存 app 句柄 + 能力探测并做 400ms 去重，这里只会产生至多 1 次
+    // COM 调用；不再像以前那样每次聚焦都重新解析十几个 COM 属性（那才是聚焦卡 2~3 秒的原因）。
     onDoc("focusin", (ev) => { if (isEditable(ev.target)) release(); }, true);
-    // 右侧聊天区域一被点击（不限可编辑元素）就让出主窗口 OS 焦点 —— 根因修复：
+    // 右侧面板一被点击（不限可编辑元素）就让出主窗口 OS 焦点：
     // 否则左侧文档的插入点(光标)仍然活着，Ctrl+V 会被同时投递给文档和聊天框 → 双份粘贴。
     // 用 pointerdown 捕获阶段：早于 focus 结算，抢焦点最及时，比只在 focusin(可编辑元素) 时释放覆盖更全。
-    onDoc("pointerdown", () => { release(); }, true);
+    onDoc("pointerdown", (ev) => {
+      release();
+      // 点到非输入控件时补一次窗口聚焦（ReleaseFocus 在个别平台不生效时的兜底）。
+      // 点输入控件时绝不调 window.focus()——那会把刚建立的输入法会话打断，拼音/候选词直接消失。
+      if (!isEditable(ev.target)) {
+        try { if (typeof window.focus === "function") window.focus(); } catch (e) {}
+      }
+    }, true);
     // 编辑快捷键按下的瞬间再让一次焦点，防止主窗口在 focus 后又抢回去（focus 一次性不够）
     onDoc("keydown", (ev) => {
       if (!(ev.ctrlKey || ev.metaKey) || ev.altKey) return;
@@ -1344,7 +1385,7 @@
         // 不再拦截原生粘贴：release() 把 OS 键盘焦点从 WPS 主窗口让给 WebView，
         // 之后让浏览器原生派发 paste 事件（下面的 paste 监听器负责插入），
         // 这样粘贴是瞬时的，不用等我们手动读剪贴板。
-        release();
+        release(true);
         try { window.focus(); } catch (e) {}
         pendingManualPaste = { target: editEl, ts: Date.now(), handled: false, timer: null };
         pendingManualPaste.timer = setTimeout(() => runPasteSafetyFallback(pendingManualPaste), 300);
@@ -1352,7 +1393,7 @@
         return;
       }
       if (k === "a" || k === "c" || k === "x") {
-        release();
+        release(true);
         ev.preventDefault();
         ev.stopPropagation();
         if (typeof ev.stopImmediatePropagation === "function") ev.stopImmediatePropagation();
@@ -1385,7 +1426,7 @@
           ? global.WpsAiEditShortcuts.getUndoRedoCommand(ev, activeElement())
           : (k === "z" ? (ev.shiftKey ? "redo" : "undo") : "redo");
         if (!command) return;
-        release();
+        release(true);
         ev.preventDefault();
         ev.stopPropagation();
         if (typeof ev.stopImmediatePropagation === "function") ev.stopImmediatePropagation();
@@ -3053,11 +3094,18 @@
 
   function openModelPopup() {
     if (!els.modelSelectPopup || !els.modelSelectBtn) return;
+    const t0 = (global.performance?.now?.() ?? Date.now());
+    // 弹层内容在 populateModelSelector 时已经建好，这里只切显隐 —— 正常应该是 1~2ms。
+    // 如果这里慢，说明主线程正被别的东西占着（以前是每次点击里的同步 COM 调用）。
     els.modelSelectPopup.classList.remove("hidden");
     els.modelSelectBtn.setAttribute("aria-expanded", "true");
     // 滚动到当前选中项可见
     const sel = els.modelSelectPopup.querySelector(".model-select-popup-item.selected");
     if (sel) try { sel.scrollIntoView({ block: "nearest" }); } catch (e) {}
+    const cost = (global.performance?.now?.() ?? Date.now()) - t0;
+    if (cost > 60) {
+      try { devLog("model-popup", "模型下拉打开偏慢", { ms: Math.round(cost) }); } catch (e) {}
+    }
   }
   function closeModelPopup() {
     if (!els.modelSelectPopup || !els.modelSelectBtn) return;
@@ -3098,8 +3146,9 @@
     if (!btn) return;
     let show = false;
     try {
-      const docPath = global.WpsAiBackup?.getCurrentDocPath?.();
-      show = !!(docPath && /\.pdf$/i.test(docPath));
+      // 这里以前每 1.5 秒调一次 getCurrentDocPath()（又是好几次同步跨进程 COM 读）。
+      // 当前文档 key 由 docWatcher 已经在维护，PDF 场景下它本身就是文件路径，直接复用即可。
+      show = /\.pdf$/i.test(_cachedDocKey || "");
     } catch (e) { show = false; }
     btn.classList.toggle("hidden", !show);
   }
@@ -3240,11 +3289,25 @@
 
   function openSettingsModal(panel, subtab) {
     if (!els.settingsModal) return;
+    const t0 = (global.performance?.now?.() ?? Date.now());
     renderChatProvidersList();   // 每次打开都重渲，避免 stale
+    const tList = (global.performance?.now?.() ?? Date.now());
     applySettingsToForm();       // 把 currentSettings 同步进表单（图像 / 统一 / 程序）
+    const tForm = (global.performance?.now?.() ?? Date.now());
     els.settingsModal.classList.remove("hidden");
     if (panel) switchSettingsPanel(panel);
     if (subtab) activateSettingsSubtabByName(subtab);
+    const total = (global.performance?.now?.() ?? Date.now()) - t0;
+    // 只记录"卡"的那几次，正常几十毫秒不要刷日志。
+    if (total > 60) {
+      try {
+        devLog("settings-open", "打开设置面板偏慢", {
+          totalMs: Math.round(total),
+          providersMs: Math.round(tList - t0),
+          formMs: Math.round(tForm - tList)
+        });
+      } catch (e) {}
+    }
   }
 
   // 把期望 dialog 尺寸根据屏幕可用区裁剪：低分辨率笔记本 (1366×768) / 多任务窗口里 1600×1000
@@ -3387,6 +3450,13 @@
     document.querySelectorAll(".settings-panel").forEach((sec) => {
       sec.classList.toggle("hidden", sec.dataset.settingsPanel !== name);
     });
+    // 隐藏面板里的输入框不做 antd 增强（省掉大量无用的 Vue app 挂载），
+    // 真正切过去时再补一次——只增强当前这一屏。
+    const activeSection = Array.from(document.querySelectorAll(".settings-panel"))
+      .find((sec) => sec.dataset.settingsPanel === name);
+    if (activeSection) {
+      try { global.WpsAiAntdModals?.enhanceSettings?.(activeSection); } catch (e) {}
+    }
     // 切到「技能」时按需渲染（首次进入或外部新增技能后都会重渲）
     if (name === "skills") {
       renderSkillsList();
@@ -3417,6 +3487,12 @@
       panel.classList.toggle("active", active);
       panel.classList.toggle("hidden", !active);
     });
+    // 子页签同理：只增强刚显示的那一屏控件。
+    const shownSubtab = Array.from(owner.querySelectorAll(".settings-subtab-panel[data-subtab-panel]"))
+      .find((panel) => panel.dataset.subtabPanel === target);
+    if (shownSubtab) {
+      try { global.WpsAiAntdModals?.enhanceSettings?.(shownSubtab); } catch (e) {}
+    }
     if (target.startsWith("mcp-")) {
       try { renderMcpPanel(); } catch (e) {}
     }
@@ -9361,8 +9437,7 @@
 
       // 把 runWithTools 的事件处理抽出来，方便包到自动重试循环里
       let eventsFiredThisAttempt = false;
-      let lastLoggedAssistantChars = 0;
-      let lastLoggedReasoningChars = 0;
+      let lastDeltaLogAt = 0;
       const summarizeStreamEventForConsole = (ev) => {
         try {
           const out = { type: ev?.type || "", model: turnModelName, provider: turnProviderInfo.id || turnProviderInfo.type || "" };
@@ -9410,25 +9485,25 @@
         eventsFiredThisAttempt = true;
         const rawEvent = ev;
         try {
-          const streamSummary = summarizeStreamEventForConsole(rawEvent);
-          console.log("[lingxi-stream]", streamSummary);
-          bridgeConsoleLog("stream", streamSummary);
-          const shouldPersistStreamLog = (() => {
-            if (rawEvent?.type === "assistant_chunk") {
-              const len = streamSummary.fullTextLength || 0;
-              if (len - lastLoggedAssistantChars < 500) return false;
-              lastLoggedAssistantChars = len;
-              return true;
-            }
-            if (rawEvent?.type === "reasoning_chunk") {
-              const len = streamSummary.fullTextLength || 0;
-              if (len - lastLoggedReasoningChars < 500) return false;
-              lastLoggedReasoningChars = len;
-              return true;
-            }
-            return true;
-          })();
-          if (shouldPersistStreamLog) devLog("stream.event", "chat stream event", streamSummary);
+          // 流式 delta 是「每个 token 一条」。以前每条都要 summarize + console.log +
+          // 写 console bridge + devLog（开发环境下 devLog 还会给每条发一次 /debug-log HTTP），
+          // 长回复时这些日志开销本身就把主线程拖住了（日志里能看到一秒钟几十条 stream.event）。
+          // 这里只对 delta 做节流：每 1 秒最多记一条；工具调用 / 状态 / 结束事件照常全量记录。
+          const evType = rawEvent?.type || "";
+          const isDelta = evType === "message.delta" || evType === "reasoning.delta"
+            || evType === "assistant_chunk" || evType === "reasoning_chunk";
+          let shouldLog = true;
+          if (isDelta) {
+            const now = Date.now();
+            shouldLog = now - lastDeltaLogAt >= 1000;
+            if (shouldLog) lastDeltaLogAt = now;
+          }
+          if (shouldLog) {
+            const streamSummary = summarizeStreamEventForConsole(rawEvent);
+            console.log("[lingxi-stream]", streamSummary);
+            bridgeConsoleLog("stream", streamSummary);
+            devLog("stream.event", "chat stream event", streamSummary);
+          }
         } catch (e) {}
         try {
           const standardEvents = global.WpsAiChatEvents?.normalizeEvent?.(rawEvent, {
@@ -14962,6 +15037,8 @@
   }
 
   document.addEventListener("DOMContentLoaded", async () => {
+    const bootT0 = (global.performance?.now?.() ?? Date.now());
+    const bootElapsed = () => Math.round((global.performance?.now?.() ?? Date.now()) - bootT0);
     bindElements();
     installStartupPasteGuards();
     updateProxyStatusBadge({ scanOnFail: true }).catch(() => {});
@@ -15484,13 +15561,23 @@
       // 在独立窗口里"打开"就是直接渲染 settings panel + 让 modal 可见
       // （HTML 标签默认带 .hidden，正常模式下由 openSettingsModal 去除；dialog 模式要手动去）
       els.settingsModal?.classList.remove("hidden");
+      const tRender = (global.performance?.now?.() ?? Date.now());
       renderChatProvidersList();
+      const tList = (global.performance?.now?.() ?? Date.now());
       // 支持 ?panel=about 之类的初始化跳转（外面点了「新版本」徽章会传 about）
       const m = window.location.search.match(/[?&]panel=([^&]+)/);
       const initialPanel = m ? decodeURIComponent(m[1]) : "chat";
       switchSettingsPanel(initialPanel);
       const sub = window.location.search.match(/[?&]subtab=([^&]+)/);
       if (sub) activateSettingsSubtabByName(decodeURIComponent(sub[1]));
+      // 设置窗口启动耗时：点⚙后要等多久才看到界面，看这几段就够了。
+      try {
+        devLog("settings-boot", "设置窗口启动完成", {
+          totalMs: bootElapsed(),
+          providersMs: Math.round(tList - tRender),
+          afterRenderMs: Math.round((global.performance?.now?.() ?? Date.now()) - tList)
+        });
+      } catch (e) {}
       // X 关闭兜底：用户点 WPS 窗口 × 时，把最后未保存的表单写入 localStorage
       window.addEventListener("beforeunload", () => {
         try { readSettingsFromForm(); persistSettings(); } catch (e) {}
@@ -16501,10 +16588,17 @@
   const PENDING_ACTION_KEY = "lingxi_ai_pending_action";
   let lastConsumedActionTs = 0;
 
+  // PluginStorage 句柄缓存：它挂在 app 对象上，而拿到 app 每次都要走
+  // getApplicationSync() 的候选遍历（对 COM 对象连读十来个属性，全是同步跨进程调用）。
+  // 这个函数被 ribbon→面板 的动作轮询每 800ms 调一次，缓存后空闲时几乎零开销。
+  let _pluginStorageRef = null;
   async function getPluginStorage() {
+    if (_pluginStorageRef) return _pluginStorageRef;
     try {
       const app = await global.WpsAiAddon?.getApplication?.();
-      return app?.PluginStorage || null;
+      const storage = app?.PluginStorage || null;
+      if (storage) _pluginStorageRef = storage;
+      return storage;
     } catch (e) {
       return null;
     }
