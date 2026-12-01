@@ -24,6 +24,9 @@
 - **新增 Azure OpenAI**：复用 chat/completions 整套解析，仅请求端分叉——`api-key` 头 + `/openai/deployments/{部署}/chat/completions?api-version=`（部署名默认取所选模型）
 - **修流式 `delta.content` 数组分片**：少数网关把正文发成 `[{type:"text",text}]` 数组而非字符串，之前会整段丢字，现统一压平
 - **思考实时回显**：reasoning token 改为按到达顺序实时发出（之前攒到流末尾一次性发 → 思考总排在答案后面）；Gemini 2.5 全系识别为思考模型
+- **修复 DeepSeek V4 系列「思考强度设为关」无效**：`deepseek-v4.1-flash-1017` / `deepseek-flash` 等默认开启思考，省略参数不等于关闭；现按官方 Chat Completions 协议显式下发 `thinking.type=disabled`，开启时用 `thinking.type=enabled` + `reasoning_effort`（低/中/高 → low/high/max）。内部任务规划请求也固定关闭思考，避免 512 个 max_tokens 全被 reasoning 吃掉导致规划失败；严格网关拒绝 `thinking` 字段时自动去掉参数重试。
+- **补充 GLM-5.3 / Qwen3.8-27B 思考参数**：GLM-5.3 始终开启思考，用户选「关」时自动降级为最低档 `low` 并提示；Qwen3.8-27B 关闭时下发 `chat_template_kwargs.enable_thinking=false`，档位低/中/高映射 `low/medium/xhigh`。
+- **思考强度新增「默认」档**：请求体里完全不添加思考参数，让模型使用自己的默认行为（区别于「关」的显式关闭）。切换模型时如果之前是「关」而新模型不支持关闭，会立即降级为最低档并提示，不再等到发送消息才处理。
 - proxy 放行 `api-key` / `x-goog-api-key` 透传头；三种新协议在「+ 新增供应商」预设里可选，配置复用 openai 卡片（Azure 另填 api-version / 部署名）
 
 ### MCP Client（作为客户端连接外部 MCP 服务）

@@ -12,6 +12,7 @@ function loadOpenAIProvider(fetchImpl, options = {}) {
       WpsAiRuntime: { forwardPrefix: () => "http://127.0.0.1:3890/forward/" },
       WpsAiProviderRegistry: { register: (_type, fn) => { factory = fn; } },
       WpsAiSse: { readSse },
+      WpsAiCapabilities: options.capabilities,
       WpsAiToolRegistry: {
         toOpenAIToolSpec: (def) => ({ type: "function", function: { name: def.name, parameters: {} } }),
         execute: async () => ({ ok: true, value: { done: true } }),
@@ -137,6 +138,86 @@ test("非 tool_choice 的 400 仍走原来的 include_usage 降级", async () =>
   assert.equal(last.stream_options, undefined, "应去掉 include_usage");
   // 错误与 tool_choice 无关时，不该牺牲表格读取守卫
   assert.equal(last.tool_choice, "required", "非 tool_choice 错误不得误伤守卫");
+});
+
+test("DeepSeek V4：规划请求固定关思考，主对话按用户档位下发 thinking", async () => {
+  const bodies = [];
+  const capabilities = {
+    buildThinkingParams: (_providerType, level, model) => {
+      if (!/deepseek-v4/.test(String(model))) return null;
+      return level
+        ? { thinking: { type: "enabled" }, reasoning_effort: level }
+        : { thinking: { type: "disabled" } };
+    }
+  };
+  const factory = loadOpenAIProvider(
+    async (_url, options) => {
+      const body = JSON.parse(options.body);
+      bodies.push(body);
+      if (!body.stream) return PLAN_RESPONSE;
+      return { ok: true, status: 200, idx: 1 };
+    },
+    { capabilities, readSse: async (response) => { if (response.idx === 1) throw new Error("reached stream"); } }
+  );
+
+  const provider = factory({
+    id: "ds", type: "openai", label: "DeepSeek",
+    baseUrl: "https://api.deepseek.com/v1", apiKey: "k", useProxy: false
+  });
+
+  await assert.rejects(
+    () => provider.runWithTools({
+      model: "deepseek-v4.1-flash-1017",
+      messages: [{ role: "user", content: "当前表格有几个小区" }],
+      tools: [{ name: "et_get_sheet_info" }, { name: "et_read_range" }],
+      maxIterations: 1,
+      thinkingLevel: "high"
+    }),
+    /reached stream/
+  );
+
+  const planner = bodies.find((b) => b.stream === false);
+  assert.deepEqual(planner.thinking, { type: "disabled" }, "规划请求必须显式关闭思考，避免 512 tokens 全被 reasoning 吃掉");
+  const chat = bodies.find((b) => b.stream === true);
+  assert.deepEqual(chat.thinking, { type: "enabled" });
+  assert.equal(chat.reasoning_effort, "high");
+});
+
+test("网关拒绝 thinking 字段 → 自动去掉思考参数重试并成功", async () => {
+  const bodies = [];
+  const capabilities = {
+    buildThinkingParams: () => ({ thinking: { type: "disabled" } })
+  };
+  const factory = loadOpenAIProvider(
+    async (_url, options) => {
+      const body = JSON.parse(options.body);
+      bodies.push(body);
+      if (!body.stream) return PLAN_RESPONSE;
+      if (body.thinking) return reject400("unknown field: thinking");
+      return { ok: true, status: 200, idx: 1 };
+    },
+    { capabilities, readSse: async (response) => { if (response.idx === 1) throw new Error("reached stream"); } }
+  );
+
+  const provider = factory({
+    id: "gw", type: "openai", label: "GW",
+    baseUrl: "https://gw.example.com/v1", apiKey: "k", useProxy: false
+  });
+
+  await assert.rejects(
+    () => provider.runWithTools({
+      model: "deepseek-v4.1-flash-1017",
+      messages: [{ role: "user", content: "你好" }],
+      tools: [{ name: "et_get_sheet_info" }],
+      maxIterations: 1
+    }),
+    /reached stream/
+  );
+
+  const streamed = bodies.filter((b) => b.stream === true);
+  assert.ok(streamed.length >= 2, "应当发生了一次去掉 thinking 的降级重试");
+  assert.deepEqual(streamed[0].thinking, { type: "disabled" }, "首次仍带思考参数");
+  assert.equal("thinking" in streamed[streamed.length - 1], false, "重试必须去掉 thinking");
 });
 
 test("重试仍失败 → 把原始错误信息抛给用户（不吞成通用 400）", async () => {

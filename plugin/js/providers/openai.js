@@ -93,24 +93,26 @@
   // 流式请求发送。默认带 stream_options.include_usage（为了 token 统计），
   // 但少数严格校验请求体的 OpenAI 兼容网关不认这个字段会直接回 400，导致对话整个失败。
   // 因此：先带着发；若回 400，去掉 stream_options 重试一次——对话优先，丢失的只是该网关的 token 统计。
-  // makeBody(includeUsage, dropToolChoice, dropTemperature) 需返回请求体对象；由调用方决定 model/messages 等其余字段。
+  // makeBody(includeUsage, dropToolChoice, dropTemperature, dropThinking) 需返回请求体对象；
+  // 由调用方决定 model/messages 等其余字段。
   // 严格网关 / 部分模型会拒绝可选参数，400 时按错误信息定向降级重试：
   //   - stream_options.include_usage：老网关不认 stream_options
   //   - tool_choice：DeepSeek 等自带思考模式的模型只接受 auto，强制指定（required /
   //     指定函数）会 400「Thinking mode does not support this tool_choice」。
-  //     这类模型不在我们的 thinking 参数控制范围内（buildThinkingParams 对它们返回 null），
-  //     思考模式是服务端自己开的，只能从错误里认出来再降级。
+  //     这类模型的思考是服务端自己开的，只能从错误里认出来再降级。
+  //   - thinking / reasoning_effort / chat_template_kwargs：少数网关不认思考参数，
+  //     回 400「unknown field: thinking」。去掉思考参数重试，保证对话本身不被一个可选字段搞挂。
   //   - temperature：GPT-5 / o 系列等推理模型只认 temperature=1，传别的值会 400
   //     「invalid temperature: only 1 is allowed for this model」。去掉 temperature
   //     让它用默认值即可（我们本就只是想要更稳定的输出，默认值也能接受）。
   async function postStream(url, config, makeBody, signal) {
-    const attempt = (includeUsage, dropToolChoice, dropTemperature) => fetch(url, {
+    const attempt = (includeUsage, dropToolChoice, dropTemperature, dropThinking) => fetch(url, {
       method: "POST",
       headers: buildHeaders(config, { stream: true }),
-      body: JSON.stringify(makeBody(includeUsage, dropToolChoice, dropTemperature)),
+      body: JSON.stringify(makeBody(includeUsage, dropToolChoice, dropTemperature, dropThinking)),
       signal
     });
-    const response = await attempt(true, false, false);
+    const response = await attempt(true, false, false, false);
     if (response.ok || response.status !== 400) return response;
 
     let errText = "";
@@ -120,13 +122,17 @@
     const blamesTemperature = /temperature/i.test(errText)
     const blamesToolChoice = /tool_choice/i.test(errText)
       || (/thinking/i.test(errText) && /tool/i.test(errText));
-    // 每个元组：[带 include_usage?, 去掉 tool_choice?, 去掉 temperature?]
+    // tool_choice 的错误文本也常带 thinking，必须先排除，否则会误删思考参数。
+    const blamesThinking = !blamesTemperature && !blamesToolChoice
+      && /thinking|reasoning|chat_template_kwargs|enable_thinking/i.test(errText);
+    // 每个元组：[带 include_usage?, 去掉 tool_choice?, 去掉 temperature?, 去掉 thinking?]
     let ladder
-    if (blamesTemperature) ladder = [[true, false, true], [false, false, true]]
-    else if (blamesToolChoice) ladder = [[true, true, false], [false, true, false]]
-    else ladder = [[false, false, false]]
-    for (const [usage, dropTc, dropTemp] of ladder) {
-      const retry = await attempt(usage, dropTc, dropTemp).catch(() => null);
+    if (blamesTemperature) ladder = [[true, false, true, false], [false, false, true, false]]
+    else if (blamesToolChoice) ladder = [[true, true, false, false], [false, true, false, false]]
+    else if (blamesThinking) ladder = [[true, false, false, true], [false, false, false, true]]
+    else ladder = [[false, false, false, false]]
+    for (const [usage, dropTc, dropTemp, dropThink] of ladder) {
+      const retry = await attempt(usage, dropTc, dropTemp, dropThink).catch(() => null);
       if (retry && retry.ok) return retry;
     }
     return response; // 都失败：返回原始响应，让调用方读取原始错误信息
@@ -441,6 +447,12 @@
       temperature: 0,
       max_tokens: 512
     };
+    // 规划只要求模型回一个很小的 JSON。DeepSeek V4 等模型默认开启思考，
+    // 省略参数时 512 个 max_tokens 可能全被 reasoning 吃掉、content 为空，
+    // 导致规划恒定失败退回规则守卫。这里固定按「关闭思考」下发；
+    // 不支持显式关闭的模型 buildThinkingParams 返回 null，不影响原请求。
+    const plannerThinking = global.WpsAiCapabilities?.buildThinkingParams("openai", null, model);
+    if (plannerThinking) Object.assign(body, plannerThinking);
     if (isOllamaConfig(config)) {
       body.options = { temperature: 0, num_predict: 512 };
     }
@@ -615,8 +627,8 @@
 
         for (let iter = 0; iter < maxIterations; iter += 1) {
           if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-          // include_usage 由 postStream 负责（严格网关回 400 时自动去掉重试）。
-          const makeBody = (includeUsage, dropToolChoice) => {
+          // include_usage / thinking 由 postStream 负责（严格网关回 400 时自动去掉重试）。
+          const makeBody = (includeUsage, dropToolChoice, _dropTemperature, dropThinking) => {
             const body = { model, messages: normalizeMessagesForChat(conversation), stream: true };
             body.max_tokens = 4096;
             if (isOllamaConfig(config)) {
@@ -631,7 +643,7 @@
                 ? { type: "function", function: { name: "et_read_range" } }
                 : "required";
             }
-            if (thinkingParams) Object.assign(body, thinkingParams);
+            if (thinkingParams && !dropThinking) Object.assign(body, thinkingParams);
             return body;
           };
 

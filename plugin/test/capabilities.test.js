@@ -54,6 +54,116 @@ test("Kimi K3+ 原生多模态识别为图片模型；K2 及更早不误报", ()
   assert.equal(capabilities.supportsImage("kimi-latest"), false);
 });
 
+test("DeepSeek V4.1 Flash：默认思考，关闭时必须显式下发 thinking.type=disabled", () => {
+  const capabilities = loadCapabilities();
+  const model = "deepseek-v4.1-flash-1017";
+  assert.equal(capabilities.supportsThinking(model), true);
+  assert.equal(capabilities.supportsThinking("deepseek-flash"), true);
+  // 带供应商前缀的写法也要识别
+  assert.equal(capabilities.supportsThinking("deepseek-ai/DeepSeek-V4.1-Flash-1017"), true);
+  // 非 V4 的 deepseek-chat 不应被误判成思考模型
+  assert.equal(capabilities.supportsThinking("deepseek-chat"), false);
+
+  // 关：省略参数会被服务端按默认 high 继续思考，必须显式 disabled
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(capabilities.buildThinkingParams("openai", null, model))),
+    { thinking: { type: "disabled" } }
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(capabilities.buildThinkingParams("openai", "off", model))),
+    { thinking: { type: "disabled" } }
+  );
+  // 开：thinking.enabled + reasoning_effort（低/中/高 → low/high/max）
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(capabilities.buildThinkingParams("openai", "low", model))),
+    { thinking: { type: "enabled" }, reasoning_effort: "low" }
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(capabilities.buildThinkingParams("openai", "medium", model))),
+    { thinking: { type: "enabled" }, reasoning_effort: "high" }
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(capabilities.buildThinkingParams("openai", "high", model))),
+    { thinking: { type: "enabled" }, reasoning_effort: "max" }
+  );
+  // DeepSeek 支持关闭，不应被当成「始终思考」模型
+  assert.equal(capabilities.thinkingOffFallback(model), null);
+  // 显式「默认」：完全不发送思考参数
+  assert.equal(capabilities.buildThinkingParams("openai", "default", model), null);
+});
+
+test("GLM-5.3：始终开启思考，关闭请求降级为 low 并提示", () => {
+  const capabilities = loadCapabilities();
+  const model = "glm-5.3";
+  assert.equal(capabilities.supportsThinking(model), true);
+  assert.equal(capabilities.supportsThinking("zhipu/glm-5.3"), true);
+  assert.equal(capabilities.thinkingOffFallback(model), "low");
+
+  // 关：没有关闭开关，降级成最低档 low（不发送 thinking 字段）
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(capabilities.buildThinkingParams("openai", null, model))),
+    { reasoning_effort: "low" }
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(capabilities.buildThinkingParams("openai", "off", model))),
+    { reasoning_effort: "low" }
+  );
+  // 低/中/高 → low/high/max
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(capabilities.buildThinkingParams("openai", "low", model))),
+    { reasoning_effort: "low" }
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(capabilities.buildThinkingParams("openai", "medium", model))),
+    { reasoning_effort: "high" }
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(capabilities.buildThinkingParams("openai", "high", model))),
+    { reasoning_effort: "max" }
+  );
+  assert.equal("thinking" in capabilities.buildThinkingParams("openai", "high", model), false);
+  // 显式「默认」：不发送 reasoning_effort，让 GLM 使用自己的默认 max
+  assert.equal(capabilities.buildThinkingParams("openai", "default", model), null);
+});
+
+test("Qwen3.8-27B：关闭用 chat_template_kwargs，档位低/中/高 → low/medium/xhigh", () => {
+  const capabilities = loadCapabilities();
+  const model = "qwen3.8-27b";
+  assert.equal(capabilities.supportsThinking(model), true);
+  assert.equal(capabilities.supportsThinking("Qwen3.8-27B-FP8"), true);
+  // Qwen 支持关闭，不需要降级提示
+  assert.equal(capabilities.thinkingOffFallback(model), null);
+
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(capabilities.buildThinkingParams("openai", null, model))),
+    { chat_template_kwargs: { enable_thinking: false } }
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(capabilities.buildThinkingParams("openai", "off", model))),
+    { chat_template_kwargs: { enable_thinking: false } }
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(capabilities.buildThinkingParams("openai", "low", model))),
+    { reasoning_effort: "low" }
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(capabilities.buildThinkingParams("openai", "medium", model))),
+    { reasoning_effort: "medium" }
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(capabilities.buildThinkingParams("openai", "high", model))),
+    { reasoning_effort: "xhigh" }
+  );
+  // 显式「默认」：不发送 chat_template_kwargs / reasoning_effort
+  assert.equal(capabilities.buildThinkingParams("openai", "default", model), null);
+});
+
+test("普通 OpenAI 兼容模型关闭思考时仍不塞思考参数（避免严格网关 400）", () => {
+  const capabilities = loadCapabilities();
+  assert.equal(capabilities.buildThinkingParams("openai", null, "gpt-4o"), null);
+  assert.equal(capabilities.buildThinkingParams("openai", "high", "gpt-4o"), null);
+});
+
 test("能力覆盖分层：models.dev 全局 + 供应商专属按键合并（专属胜出，其余保留全局）", () => {
   const caps = loadCapabilities();
   // models.dev 用全局键铺满四项

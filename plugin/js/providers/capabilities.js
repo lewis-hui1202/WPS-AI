@@ -103,10 +103,75 @@
     return false;
   }
 
+  // DeepSeek V4 家族（deepseek-flash / deepseek-v4 / deepseek-v4.1-flash-1017，
+  // 也兼容 deepseek-ai/DeepSeek-V4.1-Flash-1017 这种带前缀的写法）。
+  // 这一代模型的思考默认是开的，且 Chat Completions 用顶层 thinking.type 开关，
+  // 和 OpenAI 官方 o/gpt-5 的 reasoning_effort 不是一套协议，需要单独识别。
+  function isDeepSeekV4ThinkingModel(modelId) {
+    const s = lc(modelId);
+    if (!s) return false;
+    return /(?:^|[/:_-])deepseek(?:[-_/]ai)?[-_/](?:v4(?:[.-]\d+)?|flash)(?:$|[-_./:])/.test(s);
+  }
+
+  // 智谱 GLM-5.3：思考始终开启，没有关闭开关；只支持 reasoning_effort。
+  function isGlm53ThinkingModel(modelId) {
+    const s = lc(modelId);
+    if (!s) return false;
+    return /(?:^|[/:_-])glm[-_ ]?5[._]3(?:$|[-_./:])/.test(s);
+  }
+
+  // Qwen 3.8 27B：通过 chat_template_kwargs.enable_thinking 关闭思考；
+  // 开启/调强度用 reasoning_effort；可选档位是 low / medium / xhigh。
+  function isQwen38ThinkingModel(modelId) {
+    const s = lc(modelId);
+    if (!s) return false;
+    return /(?:^|[/:_-])qwen[-_ ]?3[._]8[-_ ]?27b(?:$|[-_./:])/.test(s);
+  }
+
+  // OpenAI 兼容通道下，各模型家族的思考协议差异较大，集中成 profile：
+  //   thinkingToggle: true  → 开启时带 thinking.type=enabled（DeepSeek V4）
+  //   offParams         → 关闭时直接下发的完整参数（Qwen 的 chat_template_kwargs）
+  //   supportsOff:false → 模型始终思考，关闭请求降级成最低档（GLM-5.3）
+  //   effort            → 插件 UI 低/中/高 → 模型实际接受的 effort 值
+  function openAiThinkingProfile(modelId) {
+    const s = lc(modelId);
+    if (!s) return null;
+    if (isDeepSeekV4ThinkingModel(s)) {
+      return {
+        family: "deepseek-v4",
+        supportsOff: true,
+        thinkingToggle: true,
+        effort: { low: "low", medium: "high", high: "max" },
+        defaultEffort: "high"
+      };
+    }
+    if (isGlm53ThinkingModel(s)) {
+      return {
+        family: "glm-5.3",
+        supportsOff: false,
+        offFallback: "low",
+        thinkingToggle: false,
+        effort: { low: "low", medium: "high", high: "max" },
+        defaultEffort: "max"
+      };
+    }
+    if (isQwen38ThinkingModel(s)) {
+      return {
+        family: "qwen3.8-27b",
+        supportsOff: true,
+        thinkingToggle: false,
+        offParams: { chat_template_kwargs: { enable_thinking: false } },
+        effort: { low: "low", medium: "medium", high: "xhigh" },
+        defaultEffort: "xhigh"
+      };
+    }
+    return null;
+  }
+
   // 深度思考 / reasoning 支持
   // OpenAI：o1, o3, o4, gpt-5 系列原生 reasoning
   // Anthropic：claude-3-7-sonnet 起（extended thinking）、claude-4 系列
-  // DeepSeek：deepseek-reasoner / deepseek-r1 / v4 reasoning
+  // DeepSeek：deepseek-reasoner / deepseek-r1 / V4 家族（含 deepseek-flash / -1017）
   // Qwen：qwq / qwen-3 thinking
   // 通过模型名识别，命中即视为支持
   function supportsThinking(modelId) {
@@ -115,6 +180,9 @@
     if (/(^|[-_/])o[134]([-_]|$)/.test(s)) return true;
     if (/gpt-5/.test(s)) return true;
     if (/claude-3-7|claude-3\.7|claude-(opus|sonnet)-[45]|claude-[45].*sonnet|claude-[45].*opus/.test(s)) return true;
+    if (isDeepSeekV4ThinkingModel(s)) return true;
+    if (isGlm53ThinkingModel(s)) return true;
+    if (isQwen38ThinkingModel(s)) return true;
     if (/deepseek-(reasoner|r1)|deepseek.*-r\d|deepseek.*think/.test(s)) return true;
     if (/qwq|qwen.*think|qwen[-_]?3|qwen3(\.|:|$)|qwen35/.test(s)) return true;
     if (/minicpm5/.test(s)) return true;
@@ -165,15 +233,42 @@
 
   // 给定 provider 类型 + 用户选的 thinking level（low/medium/high），返回该 provider
   // 对应 API 应该传的参数对象。runWithTools 拿这个塞进 body。
-  // 未启用 thinking → 返回 null
+  // 未启用 thinking 的模型 / 不支持显式关闭的协议 → 返回 null
   function buildThinkingParams(providerType, level, modelId) {
     if (!supportsThinking(modelId)) return null;
-    // 关闭思考：不发任何思考参数（之前 "off"/"none" 不在下方白名单里，会被兜底成 "medium"，
-    // 导致"关了思考强度反而按 medium 请求思考"）。
-    // app 层已把"关闭思考"归一成 null 再传进来（见 app.js runChatTurn：off→null），
-    // 所以 falsy 一律视为关闭；显式 off/none/disabled 同样关闭。
-    if (!level || level === "off" || level === "none" || level === "disabled") return null;
+    // 显式「默认」：请求体里完全不添加任何思考参数，让服务端用自己的默认行为。
+    if (level === "default" || level === "auto") return null;
+    // 关闭思考：显式 off/none/disabled 一律视为关闭。
+    // app 层已把"关闭思考"归一成 null 再传进来（见 app.js runChatTurn：off→null）。
+    const off = !level || level === "off" || level === "none" || level === "disabled";
     const lv = ["low", "medium", "high"].includes(level) ? level : "medium";
+
+    // OpenAI 兼容通道里几个思考协议特殊的模型家族（DeepSeek V4 / GLM-5.3 / Qwen3.8-27B）。
+    // 它们的默认行为、关闭方式、effort 取值都不同，集中走 profile，别扩散到普通
+    // OpenAI 兼容模型（严格网关不认这些字段会 400）。
+    const profile = (providerType === "openai" || providerType === "azure")
+      ? openAiThinkingProfile(modelId)
+      : null;
+    if (profile) {
+      if (off) {
+        // Qwen 用 chat_template_kwargs 关；DeepSeek 用 thinking.type 关。
+        if (profile.offParams) return Object.assign({}, profile.offParams);
+        // GLM-5.3 始终思考：关闭请求降级为最低档。
+        if (!profile.supportsOff) {
+          const fallback = profile.offFallback || "low";
+          return { reasoning_effort: profile.effort[fallback] || fallback };
+        }
+        return { thinking: { type: "disabled" } };
+      }
+      const effort = profile.effort[lv] || profile.effort.medium || profile.defaultEffort || "high";
+      const params = {};
+      if (profile.thinkingToggle) params.thinking = { type: "enabled" };
+      params.reasoning_effort = effort;
+      return params;
+    }
+
+    // 其余模型：关闭时保持原行为——不发任何思考参数。
+    if (off) return null;
 
     if (providerType === "anthropic") {
       // Anthropic extended thinking: budget_tokens 控制思考长度
@@ -204,6 +299,15 @@
     return null;
   }
 
+  // 模型不支持关闭思考时返回应降级的最低 UI 档位（目前是 GLM-5.3 的 low）；
+  // 支持关闭 / 不是特殊家族 → null。app 层用它提示用户并把「关」落成最低档。
+  function thinkingOffFallback(modelId) {
+    const profile = openAiThinkingProfile(modelId);
+    return profile && profile.supportsOff === false
+      ? (profile.offFallback || "low")
+      : null;
+  }
+
   global.WpsAiCapabilities = {
     supportsImage,
     supportsPdf,
@@ -214,6 +318,7 @@
     setCapabilityOverride,
     setCapabilityOverrides,
     clearCapabilityOverride,
-    buildThinkingParams
+    buildThinkingParams,
+    thinkingOffFallback
   };
 })(window);
