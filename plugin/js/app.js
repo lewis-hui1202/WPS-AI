@@ -51,6 +51,114 @@
   // ?mode=paralleltranslate：被 Application.ShowDialog 打开的独立「对照翻译」窗口（脱离面板宽度）
   const isParallelTranslateDialog = /[?&]mode=paralleltranslate(?:&|$)/i.test(window.location.search);
 
+  // ============== 窗口实例守卫：同一 URL 只让最新那一个活着 ==============
+  // 现场（Linux + WPS Addon，2026-12；复现数据见 dev/wps-renderer-watch.sh）：
+  //   每点一次 ribbon 的"文小舟"，adapter 都会 app.ShowDialog(...) 新建一个"非模态"窗口
+  //   （openTaskPaneAsDialogWithApp 传的 modal=false）。重复点几次就有几个窗口并存，
+  //   而被"关掉"的窗口只是收到 pagehide —— JS 还在跑、还在出帧。
+  //   宿主给 CEF 传了 --disable-gpu-compositing（软件合成），每帧都要从 /dev/shm
+  //   拿一块 2MB 共享内存；实测 3 个面板窗口并存时泄漏 ~200 块/秒（≈400MB/s），
+  //   几十秒吃光 /dev/shm（16G）→ 面板点了不弹、打字也卡（跟输入法无关）。
+  //
+  // 对策：本页一旦"已经没有窗口可用"，就彻底停手：
+  //   - 窗口关闭（pagehide / beforeunload）→ 休眠
+  //   - 同一 URL 又开了新窗口（旧窗口已被取代）→ 休眠（顺便让宿主关掉这个空窗口）
+  // 休眠 = 停掉所有周期定时器 + rAF + 不再绘制（根节点 visibility:hidden），
+  // 这样它不再产生新帧，也就不会再申请 /dev/shm。
+  // 只对非模态面板（?pane=dialog）生效：设置/预览这些模态对话框宿主本来就只让开一个。
+  const PANE_OWNER_KEY_PREFIX = "lingxi_pane_owner_v1:";
+  // 当前是不是被 ShowDialog 打开的非模态面板窗口（?pane=dialog）
+  const _isDetachedPane = /[?&]pane=dialog(?:&|$)/i.test(window.location.search);
+  const _paneUrlKey = `${location.pathname}${location.search}`;
+  const _liveIntervalIds = new Set();
+  const _liveRafIds = new Set();
+  let _paneDormant = false;
+
+  // 记录本页创建的所有 interval / rAF，休眠时一次性清掉。
+  // 注意：app.js 在 main.js 的加载清单里排最后，但定时器都是 DOMContentLoaded 之后才建的，
+  // 所以这里仍能覆盖到全部模块。
+  (function trackPaneTimers() {
+    try {
+      const nativeSetInterval = global.setInterval;
+      const nativeRaf = global.requestAnimationFrame;
+      global.setInterval = function (fn, ms, ...args) {
+        const id = nativeSetInterval(fn, ms, ...args);
+        try { _liveIntervalIds.add(id); } catch (e) {}
+        return id;
+      };
+      if (typeof nativeRaf === "function") {
+        global.requestAnimationFrame = function (cb) {
+          const id = nativeRaf.call(global, (ts) => {
+            try { _liveRafIds.delete(id); } catch (e) {}
+            cb(ts);
+          });
+          try { _liveRafIds.add(id); } catch (e) {}
+          return id;
+        };
+      }
+    } catch (e) {}
+  })();
+
+  function enterPaneDormant(reason) {
+    if (_paneDormant) return;
+    _paneDormant = true;
+    try { devLog("pane", "dormant", { reason, url: _paneUrlKey }); } catch (e) {}
+    // 注意：这里绝不能做同步 COM 调用（比如写 PluginStorage）。
+    // 卸载阶段的同步跨进程调用可能把宿主的 JSAPI 桥卡住 —— 现场见过一次
+    // beforeunload → pagehide 之间卡 4.4 秒，之后就点不动「文小舟」了（连 OnAction
+    // 日志都不再出现），只能重启 WPS。
+    // 旧窗口已经被新窗口取代：试着让宿主把空窗口关掉；关不掉也没关系（下面会停止绘制）
+    if (reason === "superseded") {
+      try { global.close(); } catch (e) {}
+    }
+    try {
+      _liveIntervalIds.forEach((id) => { try { global.clearInterval(id); } catch (e) {} });
+      _liveIntervalIds.clear();
+      _liveRafIds.forEach((id) => { try { global.cancelAnimationFrame(id); } catch (e) {} });
+      _liveRafIds.clear();
+    } catch (e) {}
+    // 之后新建的定时器/动画帧一律空转，避免残留代码再把这个窗口唤醒
+    try {
+      global.setInterval = () => 0;
+      global.requestAnimationFrame = () => 0;
+    } catch (e) {}
+    // 关键一步：根节点不再绘制 —— 没有新 damage 就不会再申请 2MB 帧缓冲
+    try {
+      const style = document.createElement("style");
+      style.id = "lingxi-pane-dormant-style";
+      style.textContent = "html,html *{visibility:hidden !important;animation:none !important;transition:none !important;}";
+      (document.head || document.documentElement).appendChild(style);
+    } catch (e) {}
+  }
+
+  function installPaneInstanceGuard() {
+    if (!_isDetachedPane) return;
+    // 1) 窗口真的关了（CEF 里页面本身还会活着，必须自己停手）
+    global.addEventListener("pagehide", () => enterPaneDormant("pagehide"));
+    global.addEventListener("beforeunload", () => enterPaneDormant("beforeunload"));
+    // 2) 同一 URL 又开了新窗口 → 本实例已无窗口可用
+    const ownerKey = PANE_OWNER_KEY_PREFIX + _paneUrlKey;
+    const myId = `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    try { localStorage.setItem(ownerKey, myId); } catch (e) {}
+    try {
+      global.addEventListener("storage", (ev) => {
+        if (ev?.key !== ownerKey) return;
+        if (ev.newValue && ev.newValue !== myId) enterPaneDormant("superseded");
+      });
+    } catch (e) {}
+    // storage 事件在 CEF 里不一定跨窗口，再兜一个 1s 轮询（只跑前 2 分钟）
+    let checks = 0;
+    const timer = global.setInterval(() => {
+      checks += 1;
+      let cur = "";
+      try { cur = localStorage.getItem(ownerKey) || ""; } catch (e) {}
+      if (cur && cur !== myId) { enterPaneDormant("superseded-poll"); return; }
+      if (checks >= 120) { try { global.clearInterval(timer); } catch (e) {} }
+    }, 1000);
+  }
+
+  installPaneInstanceGuard();
+
   // 独立预览窗口与主 TaskPane 之间的 IPC：用 localStorage 传 state + 结果
   const PREVIEW_DIALOG_REQUEST_KEY = "lingxi_html_preview_dialog_request_v1";
   const PREVIEW_DIALOG_RESULT_KEY = "lingxi_html_preview_dialog_result_v1";
@@ -1119,6 +1227,121 @@
     return { ok: false, text: "", error: lastError };
   }
 
+  // ===== 中文输入法组词保护 =====
+  // WPS JSAPI 的每一次属性读写都是一次**同步跨进程调用**：renderer 阻塞等 CEF 浏览器进程，
+  // 浏览器进程再等 WPS 主程序回包。这段时间里 CEF 的事件循环（包括输入法消息）是停着的。
+  // 而插件自己的几个轮询正好全是这种调用：
+  //   - 文档切换探测 1.5s（readDocId → CustomDocumentProperties.Item(...).Value，好几跳）
+  //   - 文档占用/选中区探测 1.0s（AI 工作期间，Selection.Start / Selection.End 两次读）
+  //   - ribbon 待办动作 0.8s（PluginStorage.getItem）
+  //   - 修订条数 2.5s（revisions count）
+  // 只要有一次落在中文输入法组词中间，组词状态就会被打断 —— 现象就是拼音刚出现就消失、
+  // 候选词选不了；英文是逐字符直接上屏、不依赖组词状态，所以看起来"英文没事"。
+  // 这里记录组词/打字状态，所有周期性 COM 探测在这期间直接跳过这一轮，下一个 tick 自然补上，
+  // 最多晚一个轮询周期，功能不受影响。
+  let _imeComposing = false;
+  let _imeCompositionEndAt = 0;
+  let _lastEditableTypingAt = 0;
+  let _imeTrackerInstalled = false;
+
+  // 是否 Windows 宿主。ReleaseFocus 是为 Windows「主窗口长期持有 OS 焦点」设计的；
+  // 在 Linux/macOS 上（面板本身就是独立浮窗）它反而会把宿主的输入法上下文一起重置，
+  // 中文组词刚建立就被丢掉——英文逐字符上屏，所以只有中文受影响。
+  let _isWindowsPlatform = null;
+  function isWindowsPlatform() {
+    if (_isWindowsPlatform !== null) return _isWindowsPlatform;
+    try {
+      const s = String(navigator.userAgent || "") + " " + String(navigator.platform || "");
+      _isWindowsPlatform = /Windows|Win32|Win64|WOW64/i.test(s);
+    } catch (e) {
+      _isWindowsPlatform = true; // 识别不出就按 Windows 处理，保持旧行为
+    }
+    return _isWindowsPlatform;
+  }
+
+  function isEditableTargetElement(el) {
+    if (!el || !el.tagName) return false;
+    try {
+      if (global.WpsAiEditShortcuts?.isEditableElement) return !!global.WpsAiEditShortcuts.isEditableElement(el);
+    } catch (e) {}
+    const tag = el.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable === true;
+  }
+
+  // 组词中（含刚结束 250ms）：这段时间里绝不能再发起同步 COM 调用。
+  function isImeComposing() {
+    if (_imeComposing) return true;
+    return _imeCompositionEndAt > 0 && (Date.now() - _imeCompositionEndAt) < 250;
+  }
+
+  // 用户正在面板里打字（含组词）。面板里有键盘焦点时不可能同时在切换/编辑 WPS 文档，
+  // 所以文档类轮询这时跳过是安全的。
+  function isUserTypingInPanel(graceMs = 1200) {
+    if (isImeComposing()) return true;
+    return _lastEditableTypingAt > 0 && (Date.now() - _lastEditableTypingAt) < graceMs;
+  }
+
+  // 面板当前不可见（被关掉 / 被折叠 / 是常驻 TaskPane 但 Visible=false）。
+  // Linux 主面板改成常驻 TaskPane 后页面不会随窗口关闭而销毁，周期性 COM 轮询必须自己停：
+  // 隐藏时还每秒读文档属性，既费电，也可能在用户在文档里打字时把输入法打断。
+  function isPaneVisible() {
+    try { return document.visibilityState !== "hidden"; } catch (e) { return true; }
+  }
+
+  // 面板打开时把光标放进聊天输入框（页面刚加载 / ShowDialog 弹出时）。
+  // 注意 CTP 的限制：WPS 的 TaskPane 没有 Activate / SetFocus API，窗格被「复用显示」
+  // 时键盘焦点仍留在 ribbon / 主窗口上（document.hasFocus() === false），
+  // 页面只能尽力 window.focus() + input.focus()；新建窗格时宿主会自己激活，能生效。
+  function focusChatInputIfIdle() {
+    try {
+      if (document.visibilityState === "hidden") return false;
+      const el = els.chatInput;
+      if (!el || !el.isConnected) return false;
+      const active = document.activeElement;
+      // 用户已经手动点进别的输入框了就别抢
+      if (active && active !== el
+          && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.isContentEditable)) return false;
+      try { global.focus?.(); } catch (e) {}
+      el.focus({ preventScroll: true });
+      const n = String(el.value || "").length;
+      try { el.setSelectionRange(n, n); } catch (e) {}
+      return true;
+    } catch (e) { return false; }
+  }
+  // 宿主刚显示窗格时会抢一次焦点，多试几次（重复调用是 no-op）
+  function focusChatInputSoon() {
+    [0, 250, 700].forEach((ms) => {
+      global.setTimeout(() => focusChatInputIfIdle(), ms);
+    });
+  }
+
+  function installImeActivityTracker(doc) {
+    const target = doc || document;
+    if (_imeTrackerInstalled) return;
+    _imeTrackerInstalled = true;
+    const on = (type, handler) => {
+      try { target.addEventListener(type, handler, true); } catch (e) {}
+    };
+    on("compositionstart", () => {
+      _imeComposing = true;
+    });
+    on("compositionend", () => {
+      _imeComposing = false;
+      _imeCompositionEndAt = Date.now();
+    });
+    on("keydown", (ev) => {
+      if (ev?.isTrusted === false) return; // 程序派发的 input/change 不算用户在打字
+      if (!isEditableTargetElement(ev?.target)) return;
+      _lastEditableTypingAt = Date.now();
+    });
+    on("input", (ev) => {
+      if (ev?.isTrusted === false) return;
+      if (!isEditableTargetElement(ev?.target)) return;
+      _lastEditableTypingAt = Date.now();
+    });
+  }
+  installImeActivityTracker();
+
   // WPS 焦点接管 —— 修复「右侧输入框和左侧文档同时有光标，Ctrl+V/C/X/A 等编辑快捷键只进左侧文档」。
   // 根因：WPS 主程序活动文档(Word/PPT/ET)持续持有 OS 级键盘焦点，WebView 里的 focus() 只是逻辑焦点，
   // 编辑快捷键仍被主窗口截获。修法：可编辑元素获得焦点 + 按下编辑快捷键的瞬间，都调
@@ -1190,6 +1413,11 @@
       const t0 = (global.performance?.now?.() ?? now);
       const app = resolveReleaseApp();
       if (!app) return false;
+      // 非 Windows 不调 ReleaseFocus：这条 API 是给「Windows 主窗口长期持有 OS 键盘焦点、
+      // 把 Ctrl+V 抢走」用的。Linux/macOS 的面板本身就是独立浮窗，键盘焦点本来就在 WebView 里，
+      // 再调一次反而会把宿主的输入法（IM）上下文重置掉 —— 中文组词刚出现就被丢弃，
+      // 而英文逐字符直接上屏、不依赖组词，所以表现为"只有中文输入法坏"。
+      if (!isWindowsPlatform()) return false;
       let ok = false;
       if (releaseFocusAvailable) {
         try { app.CommandBars.ReleaseFocus(); ok = true; } catch (e) { ok = false; }
@@ -2162,7 +2390,15 @@
     let lastSig = readSelectionSig(app, host);
     let warned = false;
     docLockWatcher = setInterval(() => {
+      // 组词/打字期间跳过：Selection.Start / Selection.End 是两次同步 COM 读，落在组词中间会打断输入法。
+      if (isUserTypingInPanel()) return;
+      if (!isPaneVisible()) return; // 面板隐藏时不做同步 COM 轮询（常驻 TaskPane 不会随窗口销毁）
+      const t0 = (global.performance?.now?.() ?? Date.now());
       const sig = readSelectionSig(app, host);
+      const cost = (global.performance?.now?.() ?? Date.now()) - t0;
+      if (cost > 100) {
+        try { devLog("doc-lock-watch", "选中区探测偏慢", { ms: Math.round(cost) }); } catch (e) {}
+      }
       if (sig && lastSig && sig !== lastSig) {
         if (!warned) {
           warned = true;
@@ -2258,7 +2494,11 @@
     if (!els.reviseModeActions) return;
     const show = (currentHostInfo?.host === "wps") && !!currentSettings?.reviseMode;
     if (!show) { els.reviseModeActions.classList.add("hidden"); stopReviseActionsPoll(); return; }
-    if (!reviseActionsPoll) reviseActionsPoll = setInterval(() => { updateReviseActions(); }, 2500);
+    if (!reviseActionsPoll) reviseActionsPoll = setInterval(() => {
+      if (isImeComposing()) return; // 组词期间别读修订数（同步 COM）
+      if (!isPaneVisible()) return; // 面板隐藏时别读（常驻 TaskPane 不随窗口销毁）
+      updateReviseActions();
+    }, 2500);
     let n = 0;
     try { n = (await global.WpsAiHostWriter?.revisionCount?.()) || 0; } catch (e) { n = 0; }
     els.reviseModeActions.classList.toggle("hidden", !(n > 0));
@@ -15073,6 +15313,18 @@
 
     if (!isSettingsDialog && !isPreviewDialog && !isMaterialsDialog && !isQuickPromptDialog && !isFormatPreviewDialog && !isSelectionPreviewDialog) startPaneWidthSync();
 
+    // 打开面板后直接把光标放进输入框：用户点开"文小舟"就能直接打字，不用先点一下输入框。
+    // ShowDialog 的窗口从映射到真正拿到键盘焦点有 200~300ms 延迟，太早 focus() 会被宿主
+    // 随后的窗口激活吃掉，所以延后一拍再聚焦（再兜一次，宿主的延迟不稳定）。
+    if (_isDetachedPane) {
+      global.setTimeout(() => focusChatInputIfIdle(), 260);
+      global.setTimeout(() => focusChatInputIfIdle(), 800);
+    } else if (preferFloatingPanel()) {
+      // 浮动 TaskPane 首次加载：宿主会激活新窗口，这时候聚焦能生效。
+      // 之后「复用显示」时宿主不给窗格键盘焦点（TaskPane 没有 Activate API），只能由用户点一下。
+      focusChatInputSoon();
+    }
+
     loadSettings();
     applySettingsToForm();
     // 界面语言最终对账：设置 JSON 是最可靠的持久化通道，以它为权威。
@@ -15753,7 +16005,7 @@
 
     // 启动能力 chip + 「附加当前 PDF」按钮的初始状态；每 1.5s 复查活动文档变化
     updateCapabilityBadges();
-    setInterval(updateAttachActiveBtn, 1500);
+    setInterval(() => { if (isPaneVisible()) updateAttachActiveBtn(); }, 1500);
   });
 
   // ============ 缓存管理 UI ============
@@ -16605,6 +16857,13 @@
   }
 
   async function consumePendingAction() {
+    // 组词期间跳过：PluginStorage.getItem 也是一次同步 COM 调用，会清掉输入法组词状态。
+    // 跳过只是一次轮询周期的延迟，下一个 tick 会照常消费。
+    if (isImeComposing()) return;
+    // 面板隐藏时不轮询：常驻 TaskPane 不会随窗口销毁，隐藏期间每 0.8s 读一次
+    // PluginStorage 就是一次跨进程调用，白白打断用户在文档里的输入。
+    // 变回可见时 visibilitychange 会立刻补一次，不会漏掉 ribbon 的待办动作。
+    if (!isPaneVisible()) return;
     const storage = await getPluginStorage();
     if (!storage?.getItem) return;
     let raw = "";
@@ -16780,6 +17039,8 @@
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) consumePendingAction();
     });
+    // 兜底：部分宿主的 TaskPane 重新显示时不一定派发 visibilitychange，拿到键盘焦点也算"回到前台"。
+    global.addEventListener("focus", () => consumePendingAction());
   }
 
   // ===== HTML 模板预览 modal =====
@@ -17234,8 +17495,17 @@
     _lastDocKey = getCurrentDocKey();
     _cachedDocKey = _lastDocKey;
     _docWatcherTimer = setInterval(() => {
+      // 组词/打字期间不碰 COM：readDocId 要连续读好几个文档属性，正好卡在组词中间就会丢拼音。
+      // 跳过只是把"发现文档切换"推迟到下一个 tick（≤1.5s）；在面板里打字时本来也不会切文档。
+      if (isUserTypingInPanel()) return;
+      if (!isPaneVisible()) return; // 面板隐藏时不做同步 COM 轮询
       try {
+        const t0 = (global.performance?.now?.() ?? Date.now());
         const now = getCurrentDocKey();
+        const cost = (global.performance?.now?.() ?? Date.now()) - t0;
+        if (cost > 100) {
+          try { devLog("doc-watch", "docKey 探测偏慢", { ms: Math.round(cost) }); } catch (e) {}
+        }
         if (now !== _lastDocKey) {
           const prev = _lastDocKey;
           _lastDocKey = now;

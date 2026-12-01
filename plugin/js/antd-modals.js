@@ -233,7 +233,11 @@
         this.restoreNativeValue?.();
       },
       methods: {
-        updateValue(value) {
+        updateValue(value, event) {
+          // 组词期间不要写回：一旦重设 value 或触发组件重渲染，正在组词的拼音串就会被清掉
+          // （症状：拼音刚出现就消失、候选词选不了）。组词结束时 antd 会补发 input/change，
+          // 届时再同步一次即可。
+          if (event?.target?.composing) return;
           this.value = value == null ? "" : String(value);
           input.value = this.value;
           emitNativeChange(input);
@@ -256,8 +260,8 @@
           size: "small",
           class: "antd-settings-input",
           "onUpdate:value": this.updateValue,
-          onChange: (event) => this.updateValue(event?.target?.value ?? this.value),
-          onInput: (event) => this.updateValue(event?.target?.value ?? this.value)
+          onChange: (event) => this.updateValue(event?.target?.value ?? this.value, event),
+          onInput: (event) => this.updateValue(event?.target?.value ?? this.value, event)
         };
         if (canCopy && !sensitive) {
           slots.suffix = () => h("button", {

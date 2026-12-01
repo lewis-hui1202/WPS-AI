@@ -130,7 +130,7 @@ test("PDF ribbon 能回退到 wps 全局 CreateTaskpane 打开右侧任务窗格
   assert.equal(globalPane.Visible, true);
 });
 
-test("mac/linux 主入口弹窗 URL 带 pane=dialog 以隐藏停靠切换按钮", () => {
+test("mac 主入口弹窗 URL 带 pane=dialog 以隐藏停靠切换按钮", () => {
   const { sandbox, calls } = loadAdapter({
     navigator: { userAgent: "Mac OS X", platform: "MacIntel" },
     Application: {
@@ -145,6 +145,41 @@ test("mac/linux 主入口弹窗 URL 带 pane=dialog 以隐藏停靠切换按钮"
 
   assert.equal(calls.showDialog.url, "http://127.0.0.1:3889/taskpane.html?pane=dialog");
   assert.equal(calls.showDialog.modal, false);
+});
+
+test("Linux 主面板复用同一个浮动 TaskPane，不再每次点击都 ShowDialog 新建窗口", () => {
+  const calls = {};
+  const store = new Map();
+  const pane = { ID: "pane-linux", Visible: false, DockPosition: 0, Width: 0, Height: 0 };
+  const { sandbox } = loadAdapter({
+    navigator: { userAgent: "Mozilla/5.0 (X11; Linux x86_64)", platform: "Linux x86_64" },
+    Application: {
+      ActiveDocument: { FullName: "/tmp/example.docx", Saved: true },
+      PluginStorage: {
+        getItem(key) { return store.get(key) || null; },
+        setItem(key, value) { store.set(key, String(value)); },
+        removeItem(key) { store.delete(key); }
+      },
+      CreateTaskPane(url) { calls.taskPaneUrl = url; return pane; },
+      GetTaskPane() { return pane; },
+      ShowDialog() { calls.showDialog = true; }
+    }
+  });
+
+  sandbox.OnAction({ id: "openWpsAiPane" });
+  assert.equal(calls.showDialog, undefined, "Linux 不应该再走 ShowDialog");
+  assert.equal(calls.taskPaneUrl, "http://127.0.0.1:3889/taskpane.html");
+  assert.equal(pane.Visible, true);
+  assert.equal(pane.DockPosition, 4, "Linux 主面板应浮动");
+  assert.equal(pane.Width, 480);
+
+  // 再点一次：复用（切 Visible），不重新创建
+  pane.Visible = false;
+  calls.taskPaneUrl = undefined;
+  sandbox.OnAction({ id: "openWpsAiPane" });
+  assert.equal(calls.taskPaneUrl, undefined);
+  assert.equal(calls.showDialog, undefined);
+  assert.equal(pane.Visible, true);
 });
 
 test("mac/linux ribbon 快捷生图也打开 dialog 而不是右侧 TaskPane", () => {
