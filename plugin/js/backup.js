@@ -84,12 +84,35 @@
     });
   }
 
+  // 文档 UUID 缓存：CustomDocumentProperties.Item("LingxiDocId") 在"没有这个属性"时会抛异常，
+  // 一次跨进程的异常 + 两次取值尝试相当贵（实测单次 100ms 量级）。而面板的文档切换探测每 1.5s
+  // 都会读一次 docId —— 面板闲置（甚至关掉）时也在持续烧宿主的 JSAPI 桥。
+  // 这里按"文档身份"（路径 + 名字 + 宿主）缓存结果，包括"没有 id"这个负结果：
+  //   - 切换文档（路径/名字变）→ key 变，自然重读；
+  //   - 插件自己写入 id（ensureDocId）→ 主动更新缓存；
+  //   - 用户另存为 / 重命名 → 路径或名字变，重读。
+  let _docIdCache = { key: "", value: null };
+  function docIdCacheKey(doc, host) {
+    if (!doc || !host) return "";
+    let fullName = "";
+    try { fullName = String(doc.FullName || ""); } catch (e) { fullName = ""; }
+    let name = "";
+    try { name = String(doc.Name || ""); } catch (e) { name = ""; }
+    // FullName 已含文件名；两个都放进去是为了"未保存文档"（FullName 为空）也能区分。
+    // 另存为 / 重命名会改变 FullName → key 变，自然重读，不会把旧 id 用错。
+    return `${host}|${fullName}|${name}`;
+  }
+  function invalidateDocIdCache() { _docIdCache = { key: "", value: null }; }
+
   // 读文档级 CustomDocumentProperties。宿主接口略有不同 —— WPS / Word 的
   // CustomDocumentProperties 是集合，取值一般 CustomDocumentProperties.Item("KeyName").Value
   // 或直接 CustomDocumentProperties("KeyName").Value。都试一遍容错。
   function readDocId() {
     const { doc, host } = getActiveDoc();
     if (!doc || !host || !["wps", "et", "wpp"].includes(host)) return null;
+    const cacheKey = docIdCacheKey(doc, host);
+    if (cacheKey && _docIdCache.key === cacheKey) return _docIdCache.value;
+    let value = null;
     try {
       const props = doc.CustomDocumentProperties;
       if (!props) return null;
@@ -98,19 +121,22 @@
         const p = props.Item(DOC_ID_PROP);
         if (p && p.Value != null) {
           const v = String(p.Value).trim();
-          if (v) return v;
+          if (v) value = v;
         }
       } catch (e) { /* 不存在 */ }
       // 有些 JS 桥用属性调用式 props(name).Value
-      try {
-        const p2 = props(DOC_ID_PROP);
-        if (p2 && p2.Value != null) {
-          const v = String(p2.Value).trim();
-          if (v) return v;
-        }
-      } catch (e) { /* 不存在 */ }
+      if (!value) {
+        try {
+          const p2 = props(DOC_ID_PROP);
+          if (p2 && p2.Value != null) {
+            const v = String(p2.Value).trim();
+            if (v) value = v;
+          }
+        } catch (e) { /* 不存在 */ }
+      }
     } catch (e) { /* CustomDocumentProperties 整体不支持 */ }
-    return null;
+    if (cacheKey) _docIdCache = { key: cacheKey, value };
+    return value;
   }
 
   // 若还没 assign 就写一条 UUID 进去。msoPropertyTypeString = 4（Office 常量）。
@@ -122,6 +148,12 @@
     const { doc, host } = getActiveDoc();
     if (!doc || !host || !["wps", "et", "wpp"].includes(host)) return null;
     const uuid = genUuid();
+    const cacheKey = docIdCacheKey(doc, host);
+    const remember = (v) => {
+      // 写成功后同步缓存，否则下一次 readDocId 还会去抛一次异常读属性
+      if (cacheKey) _docIdCache = { key: cacheKey, value: v };
+      return v;
+    };
     try {
       const props = doc.CustomDocumentProperties;
       if (!props) return null;
@@ -129,11 +161,11 @@
       // Type=4 = msoPropertyTypeString
       try {
         props.Add(DOC_ID_PROP, false, 4, uuid);
-        return uuid;
+        return remember(uuid);
       } catch (e) {
         // 有的宿主 Add 不认 int type 常量，改试字符串枚举 / 少参
-        try { props.Add(DOC_ID_PROP, false, "msoPropertyTypeString", uuid); return uuid; } catch (e2) {}
-        try { props.Add(DOC_ID_PROP, uuid); return uuid; } catch (e3) {}
+        try { props.Add(DOC_ID_PROP, false, "msoPropertyTypeString", uuid); return remember(uuid); } catch (e2) {}
+        try { props.Add(DOC_ID_PROP, uuid); return remember(uuid); } catch (e3) {}
       }
     } catch (e) { /* 不支持就返回 null，历史退回按路径 key */ }
     return null;
@@ -488,6 +520,7 @@
     // 文档身份（跨重命名 / Save As / 跨机同步稳定）
     readDocId,
     ensureDocId,
+    invalidateDocIdCache,
     getCurrentDocKey
   };
 })(window);

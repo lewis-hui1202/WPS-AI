@@ -1259,6 +1259,21 @@
     return _isWindowsPlatform;
   }
 
+  // 是否 Linux 宿主（Ubuntu 20.04 X11 等）。用于「主面板是常驻浮动 TaskPane」这条路径上的
+  // 差异化处理（例如设置不再新开 ShowDialog 窗口）。
+  let _isLinuxPlatform = null;
+  function isLinuxPlatform() {
+    if (_isLinuxPlatform !== null) return _isLinuxPlatform;
+    try {
+      const s = String(navigator.userAgent || "") + " " + String(navigator.platform || "");
+      if (/Windows|Win32|Win64|WOW64|Mac|Macintosh|Mac OS X|Darwin/i.test(s)) _isLinuxPlatform = false;
+      else _isLinuxPlatform = /Linux|X11|CrOS/i.test(s);
+    } catch (e) {
+      _isLinuxPlatform = false;
+    }
+    return _isLinuxPlatform;
+  }
+
   function isEditableTargetElement(el) {
     if (!el || !el.tagName) return false;
     try {
@@ -1284,8 +1299,109 @@
   // 面板当前不可见（被关掉 / 被折叠 / 是常驻 TaskPane 但 Visible=false）。
   // Linux 主面板改成常驻 TaskPane 后页面不会随窗口关闭而销毁，周期性 COM 轮询必须自己停：
   // 隐藏时还每秒读文档属性，既费电，也可能在用户在文档里打字时把输入法打断。
+  //
+  // ⚠ CTP 的坑：Linux 上把浮动窗格关掉后，窗口只是被 unmapped，页面里
+  // document.visibilityState 仍然是 "visible"（CEF 不上报隐藏），所以只靠它守卫等于没守卫。
+  // 这里再问一次宿主 TaskPane 的 Visible —— 它是宿主真实状态，关掉时会被置为 false。
+  // 读不到句柄 / 读失败 / 没有焦点以外的明确信号时一律当作"可见"，最差退化成旧行为。
+  let _paneHandle = null;
+  let _paneHandleLogged = false;
+  let _paneHandleRetryAt = 0;
+  let _paneVisibleProbe = { ts: 0, visible: true, falseStreak: 0 };
+  // 诊断统计（仅 dev 日志，隐藏时才累计）：隐藏期间探针会不会还在烧 COM，
+  // 以及 GetTaskPane 解析一次到底多贵 —— 这两个数决定"隐藏时到底还剩多少开销"。
+  const _paneProbeStats = { at: Date.now(), probes: 0, probeMs: 0, acq: 0, acqMs: 0, refresh: 0 };
+  function flushPaneProbeStats(visible) {
+    if (visible) { _paneProbeStats.at = Date.now(); _paneProbeStats.probes = 0; _paneProbeStats.probeMs = 0; _paneProbeStats.acq = 0; _paneProbeStats.acqMs = 0; _paneProbeStats.refresh = 0; return; }
+    const now = Date.now();
+    if (now - _paneProbeStats.at < 60000) return;
+    const secs = Math.round((now - _paneProbeStats.at) / 1000);
+    try {
+      devLog("pane", "hidden-probe-stats", {
+        secs,
+        probes: _paneProbeStats.probes,
+        probeMs: Math.round(_paneProbeStats.probeMs),
+        acq: _paneProbeStats.acq,
+        acqMs: Math.round(_paneProbeStats.acqMs),
+        refresh: _paneProbeStats.refresh
+      });
+    } catch (e) {}
+    _paneProbeStats.at = now; _paneProbeStats.probes = 0; _paneProbeStats.probeMs = 0; _paneProbeStats.acq = 0; _paneProbeStats.acqMs = 0; _paneProbeStats.refresh = 0;
+  }
+  function probePaneVisibleByHost() {
+    try {
+      if (!_paneHandle) {
+        if (Date.now() < _paneHandleRetryAt) return true;
+        // getCurrentTaskPane() = PluginStorage.getItem + GetTaskPane，两次跨进程调用。
+        // 句柄拿到后一直复用（除非读属性抛错），所以这条路径正常只在页面生命周期里走一次。
+        const t0 = (global.performance?.now?.() ?? Date.now());
+        _paneHandle = global.WpsAiAddon?.getCurrentTaskPane?.() || null;
+        const acqCost = (global.performance?.now?.() ?? Date.now()) - t0;
+        _paneProbeStats.acq += 1;
+        _paneProbeStats.acqMs += acqCost;
+        if (!_paneHandleLogged) {
+          _paneHandleLogged = true;
+          let v = null;
+          let probeMs = null;
+          try { v = _paneHandle ? _paneHandle.Visible : null; } catch (e) {}
+          // 记一次单次读取开销：这个探针会被每秒调 ~1 次，必须是"很便宜"的属性读，
+          // 否则隐藏时省下的 COM 调用又被它吃回去了。
+          try {
+            const t = (global.performance?.now?.() ?? Date.now());
+            for (let i = 0; i < 5; i++) _paneHandle.Visible;
+            probeMs = Math.round(((global.performance?.now?.() ?? Date.now()) - t) / 5);
+          } catch (e) { probeMs = null; }
+          try { devLog("pane", "host-visible", { got: !!_paneHandle, visible: v, probeMs, acqMs: Math.round(acqCost) }); } catch (e) {}
+        }
+      }
+      if (!_paneHandle) {
+        _paneHandleRetryAt = Date.now() + 30000; // 拿不到就 30s 后再试，别每次轮询都去解析 app
+        return true;
+      }
+      const v = _paneHandle.Visible;
+      return !(v === false || v === 0);
+    } catch (e) {
+      _paneHandle = null; // 窗格可能被宿主销毁/重建，下次重新取
+      _paneHandleRetryAt = Date.now() + 30000;
+      return true;
+    }
+  }
+  function isPaneReallyVisible() {
+    const t0 = (global.performance?.now?.() ?? Date.now());
+    const now = Date.now();
+    if (now - _paneVisibleProbe.ts < 700) return _paneVisibleProbe.visible;
+    let visible = probePaneVisibleByHost();
+    if (!visible) {
+      // 键盘焦点在面板里时一定是可见的；连续两次读到 false 才认定隐藏（防偶发读失败）
+      try { if (document.hasFocus?.()) visible = true; } catch (e) {}
+      if (!visible) {
+        _paneVisibleProbe.falseStreak += 1;
+        if (_paneVisibleProbe.falseStreak < 2) visible = true;
+      }
+    } else {
+      _paneVisibleProbe.falseStreak = 0;
+    }
+    const cost = (global.performance?.now?.() ?? Date.now()) - t0;
+    _paneProbeStats.probes += 1;
+    _paneProbeStats.probeMs += cost;
+    if (visible !== _paneVisibleProbe.visible) {
+      try { devLog("pane", "visible-probe", { visible, ms: Math.round(cost), focused: !!document.hasFocus?.() }); } catch (e) {}
+    }
+    try { flushPaneProbeStats(visible); } catch (e) {}
+    _paneVisibleProbe = { ts: now, visible, falseStreak: _paneVisibleProbe.falseStreak };
+    return visible;
+  }
   function isPaneVisible() {
-    try { return document.visibilityState !== "hidden"; } catch (e) { return true; }
+    try { if (document.visibilityState === "hidden") return false; } catch (e) {}
+    return isPaneReallyVisible();
+  }
+  // 面板重新出现在前台时（拿到键盘焦点 / visibilitychange）让可见性缓存过期，立刻重判一次。
+  // 刻意不丢缓存句柄：重解析要 getCurrentTaskPane() = PluginStorage.getItem + GetTaskPane
+  // 两次跨进程调用，而句柄在窗格隐藏/显示之间是稳定的；真失效时读 Visible 会抛错，
+  // 走 catch 里的重取路径（30s 退避）。开销看 hidden-probe-stats 的 acq/acqMs。
+  function refreshPaneVisibilityProbe() {
+    _paneProbeStats.refresh += 1;
+    _paneVisibleProbe = { ts: 0, visible: true, falseStreak: 0 };
   }
 
   // 面板打开时把光标放进聊天输入框（页面刚加载 / ShowDialog 弹出时）。
@@ -3565,9 +3681,70 @@
     return { w: Math.round(w), h: Math.round(h) };
   }
 
+  // 是否主面板页面（不是任何 ShowDialog 子窗口）。子窗口只渲染自己那一块 UI，
+  // 主面板才绑定了完整的设置事件。
+  function isMainPanelPage() {
+    try { return !isAnyDialogWindow() && !isConversationsDialog; } catch (e) { return false; }
+  }
+
+  // ===== 设置：Linux 上走面板内 modal，不再新开 ShowDialog 窗口 =====
+  // 见 openSettingsAsDialog 里的说明。设置卡片本身最宽 720（见 .settings-modal-card），
+  // 面板 480 宽时侧边栏 + 表单挤成一列基本没法用，所以打开设置时把浮动窗格临时加宽到
+  // 800，关闭时把宽度 / 位置还原到打开前的值。
+  const SETTINGS_INLINE_PANE_WIDTH = 800;
+  let _settingsInlinePrevLayout = null;
+  function expandPaneForInlineSettings() {
+    try {
+      const pane = global.WpsAiAddon?.getCurrentTaskPane?.();
+      if (!pane) return;
+      let cur = 0;
+      let left = null;
+      try { cur = Number(pane.Width) || 0; } catch (e) {}
+      try { const l = Number(pane.Left); left = Number.isFinite(l) ? l : null; } catch (e) {}
+      // 屏幕太窄时别把窗口撑出屏外（设置卡片 720 + 两侧留白）
+      const screenW = (global.screen && (global.screen.availWidth || global.screen.width)) || 1920;
+      const target = Math.max(480, Math.min(SETTINGS_INLINE_PANE_WIDTH, Math.round(screenW - 120)));
+      if (cur >= target) return; // 已经够宽（比如刚关掉 HTML 预览），不用记也不用还原
+      _settingsInlinePrevLayout = { width: cur, left };
+      try { pane.Width = target; } catch (e) {}
+      // 之前用户把窗格拖到屏幕右侧时，直接加宽会伸出屏外；往左挪一下
+      try {
+        if (left != null && left + target > screenW) {
+          pane.Left = Math.max(0, Math.round(screenW - target));
+        }
+      } catch (e) {}
+    } catch (e) { /* 不支持就算了，窄一点也能用 */ }
+  }
+  function restorePaneAfterInlineSettings() {
+    const prev = _settingsInlinePrevLayout;
+    _settingsInlinePrevLayout = null;
+    if (!prev) return;
+    try {
+      const pane = global.WpsAiAddon?.getCurrentTaskPane?.();
+      if (!pane) return;
+      if (prev.width) { try { pane.Width = prev.width; } catch (e) {} }
+      if (prev.left != null) { try { pane.Left = prev.left; } catch (e) {} }
+    } catch (e) {}
+  }
+
   // 用 WPS Application.ShowDialog 打开独立的设置窗口（脱离 TaskPane 宽度限制）。
   // 失败回退到 inline modal，保证最差情况下用户能改设置
   function openSettingsAsDialog(initialPanel, initialSubtab) {
+    // 「设置」窗口的页面不会被回收：WPS 的 ShowDialog 每调用一次都新建一个 CEF 页面，
+    // 窗口关掉后宿主只把窗口销毁，页面留着（实测一次 ~70MB 的 renderer，反复打开会累积）。
+    // Linux 的主面板本来就是常驻浮动 TaskPane，所以设置直接在面板内用同一套 inline modal，
+    // 打开时把窗格临时加宽；这样不会产生任何新 CEF 页面。Windows/macOS 保持原样。
+    if (isSettingsDialog) {
+      openSettingsModal(initialPanel || "chat", initialSubtab);
+      return;
+    }
+    // 只在主面板里走这条路：其他 dialog 窗口（历史对话、模板画廊、快捷提示……）没有绑定
+    // 主面板那套设置事件，塞不进 inline modal，仍按原样开独立设置窗口。
+    if (isLinuxPlatform() && isMainPanelPage()) {
+      expandPaneForInlineSettings();
+      openSettingsModal(initialPanel || "chat", initialSubtab);
+      return;
+    }
     try {
       const base = global.WpsAiAddon?.getUrlPath?.() || "";
       const panelArg = initialPanel ? `&panel=${encodeURIComponent(initialPanel)}` : "";
@@ -3677,6 +3854,8 @@
   function closeSettingsModal() {
     els.settingsModal?.classList.add("hidden");
     closePresetPicker();
+    // Linux 上设置是在主面板内打开的（打开时临时加宽了窗格），关闭后还原宽度
+    restorePaneAfterInlineSettings();
     // 关闭时保存一次（按用户的"实时保存"预期）
     persistSettings();
     populateModelSelector(els.modelSelect?.value);
@@ -14376,8 +14555,18 @@
           renderHtmlTemplateGallery?.(); updateHtmlPreviewHistoryBadge?.();
         }
       } catch (e) {}
-      const fname = newKey ? newKey.split(/[/\\]/).pop() : "新文档（未保存）";
-      showMessage(`已切到「${fname}」的会话`, "info");
+      // newKey 现在是 "id:<uuid>"（见 getCurrentDocKey），直接取 basename 会显示一串 UUID；
+      // 这种情况回读一次文档路径拿文件名（只在切文档时调，不在轮询里）。
+      let fname = "新文档（未保存）";
+      try {
+        if (newKey && newKey.startsWith("id:")) {
+          fname = String(global.WpsAiBackup?.getCurrentDocPath?.() || "").split(/[/\\]/).pop() || "当前文档";
+        } else if (newKey) {
+          fname = newKey.split(/[/\\]/).pop();
+        }
+      } catch (e) {}
+      const restored = !!(conv && conv.messages && conv.messages.length > 0);
+      showMessage(restored ? `已切回「${fname}」的会话` : `已切到「${fname}」（新会话）`, "info");
     });
   }
 
@@ -16856,14 +17045,15 @@
     }
   }
 
-  async function consumePendingAction() {
+  async function consumePendingAction(force) {
     // 组词期间跳过：PluginStorage.getItem 也是一次同步 COM 调用，会清掉输入法组词状态。
     // 跳过只是一次轮询周期的延迟，下一个 tick 会照常消费。
     if (isImeComposing()) return;
     // 面板隐藏时不轮询：常驻 TaskPane 不会随窗口销毁，隐藏期间每 0.8s 读一次
     // PluginStorage 就是一次跨进程调用，白白打断用户在文档里的输入。
-    // 变回可见时 visibilitychange 会立刻补一次，不会漏掉 ribbon 的待办动作。
-    if (!isPaneVisible()) return;
+    // force=true 是明确的"回到前台"信号（focus / visibilitychange），无条件消费一次，
+    // 避免宿主 Visible 属性万一没更新时把 ribbon 的待办动作卡住。
+    if (!force && !isPaneVisible()) return;
     const storage = await getPluginStorage();
     if (!storage?.getItem) return;
     let raw = "";
@@ -17037,10 +17227,15 @@
     setTimeout(consumePendingAction, 200);
     setInterval(consumePendingAction, 800);
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) consumePendingAction();
+      if (document.hidden) return;
+      refreshPaneVisibilityProbe();
+      consumePendingAction(true);
     });
     // 兜底：部分宿主的 TaskPane 重新显示时不一定派发 visibilitychange，拿到键盘焦点也算"回到前台"。
-    global.addEventListener("focus", () => consumePendingAction());
+    global.addEventListener("focus", () => {
+      refreshPaneVisibilityProbe();
+      consumePendingAction(true);
+    });
   }
 
   // ===== HTML 模板预览 modal =====

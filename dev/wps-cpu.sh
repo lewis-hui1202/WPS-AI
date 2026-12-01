@@ -12,6 +12,13 @@
 #
 # 典型用法：面板里 Ctrl+R 重载，然后跑这个脚本看空闲基线；
 # 期间再做点模型下拉 / 点齿轮 / 点输入框打字，对比数字。
+#
+# 读法注意：
+#   - "面板renderer" 是所有 CEF renderer 的合计，其中固定有一个 ~70MB 的 Chromium
+#     预热备用 renderer（无窗口、CPU 0%），所以空闲时内存不会掉到 0；它不是泄漏。
+#   - "JSAPI桥" 是 libjsapibrowser.so 宿主进程（加载项 JS + COM 桥 + KCEF 消息泵）。
+#     面板关掉后它也一直活着（常驻窗格的代价），空闲时仍有几个百分点，别当成页面在轮询 ——
+#     页面侧轮询有没有停，看 debug.log 的 pane: hidden-probe-stats。
 
 set -u
 

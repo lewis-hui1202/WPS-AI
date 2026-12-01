@@ -11,11 +11,16 @@
 #   ./dev/wps-renderer-watch.sh 1          # 每 1 秒
 #
 # 怎么读：
-#   panes  = 当前 X 上标题含"文小舟"的窗口数。点一次"文小舟"按钮它应该 0→1；
-#            如果变成 2、3……就是"每次 ShowDialog 都新建窗口，旧的没销毁"（方案 A）。
-#            如果始终是 1，说明宿主复用同一个窗口，泄漏来自页面（方案 B）。
+#   panes  = 当前 X 上面板窗口数（WM_CLASS 是 wps，且尺寸落在 400~900 x 500~900 的浮动窗）。
+#            点一次"文小舟"按钮它应该 0→1；如果变成 2、3……就是"每次 ShowDialog 都新建窗口，
+#            旧的没销毁"（方案 A）。如果始终是 1，说明宿主复用同一个窗口，泄漏来自页面（方案 B）。
+#            注意别按标题认：用户文档/思源笔记的标题里也可能带"文小舟"，会误判。
 #   shm_G  = /dev/shm 已用（16G 打满就必卡死）。
 #   每个渲染进程一行：fds 数 / 里面的 shm 文件数 / RSS。
+#   ⚠ renderers 一般恒为 2：一个是真实页面（RSS 较大、可能有 shm/fd），另一个是 Chromium
+#     预热的备用 renderer（~70MB、无窗口、无 shm、CPU 0%）。备用进程会随导航被换掉
+#     （pid 变、RSS 仍 ~70MB），这**不是**泄漏；判断泄漏看页面那个 renderer 的 RSS/fd/shm
+#     是否单调上涨，或看关掉窗口后它的 RSS 是否回落。
 #   总用量或某个进程的数字相比上次有变化时打 `*`，方便看出是"开着涨"还是"关掉也涨"。
 set -u
 interval="${1:-2}"
@@ -30,8 +35,16 @@ while true; do
     | awk '$3 ~ /promecefpluginhost$/ && /--type=renderer/ {print $1, $2}' \
     | sort -k2 -nr)
   nrender=$(printf '%s\n' "$rows" | grep -c . || true)
-  # 面板窗口数：标题不一定是"文小舟"（这台机器上就没有窗口名），所以再按默认尺寸 420x720 认一次
-  panes=$(xwininfo -root -children 2>/dev/null | grep -Ec "文小舟|420x720" || true)
+  # 面板窗口数：不按标题认（用户文档/思源笔记标题里也可能有"文小舟"），改按 WM_CLASS + 尺寸：
+  # WPS 的浮动窗格是 class ("wps" "wps")、尺寸 480x750（打开设置临时加宽到 800，用户也可能拖过），
+  # 主文档窗口虽然也是 class wps，但是 1700x1100 级，用尺寸区间排除。
+  # 只数"已映射（IsViewable）"的：常驻浮动窗格关掉后窗口还在、只是 unmapped，别当成还开着。
+  pane_ids=$(xwininfo -root -children 2>/dev/null \
+    | awk '/\("wps" "wps"\)/ { id = $1; for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+x[0-9]+\+/) { split($i, a, "x"); w = a[1] + 0; split(a[2], b, "+"); h = b[1] + 0; if (w >= 400 && w <= 900 && h >= 500 && h <= 900) print id } }')
+  panes=0
+  for id in $pane_ids; do
+    if xwininfo -id "$id" 2>/dev/null | grep -q "Map State: IsViewable"; then panes=$((panes + 1)); fi
+  done
   # 兜底信号：WPS 顶层窗口总数（面板标题万一取不到，看这个数也会变）
   wpswins=$(xwininfo -root -children 2>/dev/null | grep -c '("wpsoffice" "wpsoffice")' || true)
 

@@ -69,6 +69,33 @@
 
   installLogConsoleHelpers();
 
+  // 日志桥的轮询闸门：这个 setInterval 跑在加载项上下文（libjsapibrowser）里，每 500ms 读一次
+  // 本次存储把页面 console 搬到加载项日志。Linux 的浮动 TaskPane 关掉后页面还活着、但不会有新
+  // 日志要打，这时每 500ms 读一次存储纯属白烧（同一类"常驻轮询"问题，见 app.js 的 isPaneVisible）。
+  // 用宿主 TaskPane.Visible 判断，但句柄只解析一次：
+  //   getCurrentTaskPane() = PluginStorage.getItem + GetTaskPane，两次跨进程调用，
+  //   每隔几秒重解析一次是白烧；句柄本身在隐藏/显示之间是稳定的。
+  //   - 还没创建窗格（Windows/macOS 的 ShowDialog 主面板也是这种）→ 保持旧行为照常轮询，
+  //     60s 后再试着解析一次（别几秒一次）；
+  //   - 读失败 → 也按"可见"处理，最差退回旧行为。
+  let _logBridgePane = null;
+  let _logBridgeRetryAt = 0;
+  function shouldPollBridgeLog() {
+    try {
+      if (!_logBridgePane) {
+        if (Date.now() < _logBridgeRetryAt) return true;
+        _logBridgePane = getCurrentTaskPane();
+        if (!_logBridgePane) { _logBridgeRetryAt = Date.now() + 60000; return true; }
+      }
+      const v = _logBridgePane.Visible;
+      return !(v === false || v === 0);
+    } catch (e) {
+      _logBridgePane = null;
+      _logBridgeRetryAt = Date.now() + 60000;
+      return true;
+    }
+  }
+
   function installConsoleBridgeListener() {
     const seen = new Set();
     let lastRaw = "";
@@ -99,6 +126,7 @@
     try {
       global.setInterval?.(() => {
         try {
+          if (!shouldPollBridgeLog()) return;
           const store = getLogStore();
           printBridge(store?.getItem?.(CONSOLE_BRIDGE_KEY));
         } catch (e) {}
