@@ -852,6 +852,14 @@
           if (isOllamaConfig(config) && currentToolResults.length > 0) {
             conversation.push({ role: "user", content: toolResultReminder(currentToolResults) });
           }
+          // wps_read_image 等工具读到的图片：作为一条带 image_url 的 user 消息回灌给模型
+          // （tool 角色只能放文本，所有 provider 都支持 user 消息里的 image_url part）。
+          try {
+            const toolImages = global.WpsAiToolImages?.drain?.() || [];
+            if (toolImages.length) {
+              conversation.push(global.WpsAiToolImages.buildUserMessage(toolImages));
+            }
+          } catch (e) { /* ignore */ }
 
           // 修 B23：能走到这里说明本轮有 tool_calls 且已执行（无 tool_calls 时上面 289 行已 return）。
           // 工具结果必须回传给模型再跑一轮，绝不能因 finish_reason==="stop" 提前结束——

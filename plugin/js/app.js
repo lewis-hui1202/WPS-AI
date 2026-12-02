@@ -9263,6 +9263,13 @@
         "文档读取结果里若出现 [图片N]/[表格N]/[视频N]/[公式N]/[对象N] 这类占位符，表示该处有不可改写的嵌入对象。改写/扩写/润色时必须把每个占位符作为独立段落原样保留，放在它原本所在的相对位置（前后文对应处），不要改写、翻译、合并或删除占位符本身。"
       ].join("\n") : "";
 
+      // 文档图片读取：模型需要真正"看到"图片时走 wps_list_images + wps_read_image
+      //（wps_read_image 会把图片作为下一条消息发给当前模型，仅多模态模型可用）。
+      const wpsImageNote = currentHostInfo.host === "wps" ? [
+        "文档图片：任务涉及图片内容（理解图片、核对配图与正文是否一致、判断图片是否过时、按图片内容写作）时，先用 wps_list_images 查看图片清单（含图注/所在段落），再用 wps_read_image 读取相关图片；一次最多 3 张，只读与任务相关的图。",
+        "不要凭空猜测图片内容；当前模型不支持图像输入时 wps_read_image 会直接报错，此时改用文字说明并告知用户换模型。"
+      ].join("\n") : "";
+
       // 语言硬约束跟随界面语言（国际化）：英文界面 → 英文回复约束；中文界面维持原有中文硬约束。
       // 国外模型（GPT / Claude / Gemini 等）容易顺着英文习惯回英文，必须在基础 prompt 里钉死，
       // 不能只依赖用户可编辑的 settings.systemPrompt。中文约束里英文再写一遍是给英文系模型的强化提示。
@@ -9281,6 +9288,7 @@
         "决策原则：先用 read 类工具了解现状，再用 write/format 类工具修改。每一步告诉用户你做了什么。",
         "能力广度：除了读写文字，你还能做条件格式/数据验证/图表/迷你图/智能表/删重复/分类汇总、批注读写与修订审阅（接受/拒绝）、段落排版/页眉页脚/页面设置/脚注/水印、动画/形状对齐/SmartArt、以及导出PDF/另存/打印等。判断“能不能做”之前先看看可用工具清单，不要凭印象直接回“当前工具不支持”。",
         wpsWriteBlocksNote,
+        wpsImageNote,
         wppPreviewFirstNote,
         htmlPreviewStateNote,
         stylePresetNote,
@@ -9595,6 +9603,8 @@
       // 重试会让 UI 出现重复/错位，这种情况下直接抛出让上层处理，不重试。
       let lastChatError = null;
       let chatAttempts = 0;
+      // 清掉上一轮可能残留的待发送图片（中止/异常路径），避免跨轮串图
+      try { global.WpsAiToolImages?.clear?.(); } catch (e) {}
       for (let attempt = 1; attempt <= MAX_CHAT_RETRY_ATTEMPTS; attempt += 1) {
         chatAttempts = attempt;
         if (signal.aborted) throw new DOMException("Aborted", "AbortError");

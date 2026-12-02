@@ -306,6 +306,15 @@
               }
             });
           }
+          // 工具读到的图片：Gemini 要求 user/model 严格交替，图片 part 必须并进同一个
+          // functionResponse 的 user 轮，不能另起一条 user 消息。
+          try {
+            const toolImages = global.WpsAiToolImages?.drain?.() || [];
+            if (toolImages.length) {
+              const msg = global.WpsAiToolImages.buildUserMessage(toolImages);
+              responseParts.push(...contentToParts(msg.content));
+            }
+          } catch (e) { /* ignore */ }
           // 所有 functionResponse 放进同一个 user 轮（保持 user/model 交替）
           contents.push({ role: "user", parts: responseParts });
         }
