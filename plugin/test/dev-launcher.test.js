@@ -72,6 +72,19 @@ test("Linux dev removes temporary publish entries on shutdown after stopping chi
   assert.match(devJs, /for \(const child of \[proxy,[\s\S]*cleanupLinuxDebugPublish\(\)/);
 });
 
+test("Linux dev publish 合并写入 publish.xml，不覆盖安装版 lingxi-ai-{host}", () => {
+  // 以前 writeLinuxDebugPublish 直接整份覆盖，开发机跑一次 dev 就把安装版 4 条抹掉。
+  // 现在必须读已有清单 + 走 buildDevPublishXml（与 Windows/macOS 同一套合并逻辑）。
+  const start = devJs.indexOf("function writeLinuxDebugPublish");
+  const end = devJs.indexOf("function writeMacDebugPublish");
+  assert.notEqual(start, -1);
+  assert.notEqual(end, -1);
+  const fn = devJs.slice(start, end);
+  assert.match(fn, /buildDevPublishXml\(/);
+  assert.match(fn, /readFileSync\(target,\s*"utf8"\)/);
+  assert.doesNotMatch(fn, /<jsplugins>/, "不能再写死模板整份覆盖");
+});
+
 test("Windows dev sanitizes a leftover empty publish.xml before wpsjs debug starts", () => {
   // 空壳 publish.xml 会让 wpsjs 每次写空、丢注册；启动前必须先清，且发生在 wpsjs spawn 之前
   assert.match(devJs, /sanitizeWindowsPublish/);

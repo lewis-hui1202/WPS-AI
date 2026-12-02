@@ -18,7 +18,7 @@ const http = require("http");
 const isWindows = os.platform() === "win32";
 const isLinux = os.platform() === "linux";
 const isMac = os.platform() === "darwin";
-const { cleanMacAuthCache, removeLinuxDevPublish, removeMacDevPublish, removeWindowsDevPublish, sanitizeWindowsPublish, writeMacDevPublish } = require("./dev-publish.js");
+const { buildDevPublishXml, cleanMacAuthCache, removeLinuxDevPublish, removeMacDevPublish, removeWindowsDevPublish, sanitizeWindowsPublish, writeMacDevPublish } = require("./dev-publish.js");
 const STATIC_PORT = Number(process.env.WPSJS_PORT || process.env.STATIC_PORT) || 3889;
 const STATIC_PORT_LADDER_SIZE = Number(process.env.STATIC_PORT_LADDER_SIZE) || 20;
 
@@ -250,17 +250,20 @@ function writeLinuxDebugPublish(cwd, staticPort = STATIC_PORT) {
     name = pkg.name || name;
   } catch (error) { /* ignore */ }
 
-  const xml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<jsplugins>
-  <jspluginonline name="${escapeXml(name)}" type="${escapeXml(addonType)}" url="http://127.0.0.1:${escapeXml(staticPort)}/" debug="" enable="enable_dev" install="null"/>
-</jsplugins>
-`;
-
+  // 合并写：publish.xml 是 WPS 所有 JS 插件共用的清单，安装版会在这里放
+  // lingxi-ai-{wps,et,wpp,pdf}。以前这里直接整份覆盖，开发机上一跑 dev 就把安装版的
+  // 注册抹掉（退出后 WPS 里看不到文小舟）。改成和 Windows / macOS 一样走
+  // buildDevPublishXml：保留安装版与其它厂商条目，只替换 dev 自己那条。
   let count = 0;
   for (const dir of getLinuxPublishDirs()) {
     try {
+      const target = path.join(dir, "publish.xml");
+      let existingXml = "";
+      try {
+        if (fs.existsSync(target)) existingXml = fs.readFileSync(target, "utf8");
+      } catch (error) { /* 读不到就按空清单处理 */ }
       fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(path.join(dir, "publish.xml"), xml);
+      fs.writeFileSync(target, buildDevPublishXml(existingXml, { addonType, name, port: staticPort }), "utf8");
       count += 1;
     } catch (error) {
       // Some sandboxed package paths may not be writable until the package exists.
