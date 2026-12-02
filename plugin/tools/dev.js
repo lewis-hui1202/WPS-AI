@@ -18,7 +18,7 @@ const http = require("http");
 const isWindows = os.platform() === "win32";
 const isLinux = os.platform() === "linux";
 const isMac = os.platform() === "darwin";
-const { cleanMacAuthCache, removeMacDevPublish, removeWindowsDevPublish, sanitizeWindowsPublish, writeMacDevPublish } = require("./dev-publish.js");
+const { cleanMacAuthCache, removeLinuxDevPublish, removeMacDevPublish, removeWindowsDevPublish, sanitizeWindowsPublish, writeMacDevPublish } = require("./dev-publish.js");
 const STATIC_PORT = Number(process.env.WPSJS_PORT || process.env.STATIC_PORT) || 3889;
 const STATIC_PORT_LADDER_SIZE = Number(process.env.STATIC_PORT_LADDER_SIZE) || 20;
 
@@ -569,6 +569,24 @@ function cleanupWindowsDebugPublish() {
   }
 }
 
+function cleanupLinuxDebugPublish() {
+  // Linux 也要和 Windows / macOS 对称：dev 起点往所有候选 jsaddons 目录写了
+  // name="lingxi-ai"（指向 127.0.0.1:静态端口），退出时把它摘掉。否则 dev 停了以后
+  // 直接开 WPS，加载项还会按这条去连已经没人监听的端口，面板一直出不来。
+  // 安装版条目（lingxi-ai-{wps,et,wpp,pdf}）与其它厂商插件由 removeLinuxDevPublish 保留。
+  if (!isLinux) return 0;
+  try {
+    const removed = removeLinuxDevPublish({ dirs: getLinuxPublishDirs() });
+    if (removed > 0) {
+      process.stdout.write(`[dev] 已清理 Linux 临时调试注册 ${removed} 个 publish.xml。\n`);
+    }
+    return removed;
+  } catch (error) {
+    process.stderr.write(`[dev] 清理 Linux 临时调试注册失败：${error.message}\n`);
+    return 0;
+  }
+}
+
 function cleanupMacDevSnapshotRoot() {
   if (!isMac || !macDevSnapshotRoot) return;
   try {
@@ -603,6 +621,7 @@ function shutdown(reason) {
   setTimeout(() => {
     // 等 taskkill 把 wpsjs debug 收掉后再清 publish.xml，避免和它的启动写入相互覆盖。
     cleanupWindowsDebugPublish();
+    cleanupLinuxDebugPublish();
     cleanupMacDevSnapshotRoot();
     process.exit(0);
   }, 800);

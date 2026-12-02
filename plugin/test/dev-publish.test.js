@@ -12,6 +12,7 @@ const {
   pruneLingxiPublishXml,
   pruneLingxiAuthAddinState,
   removeWindowsDevPublish,
+  removeLinuxDevPublish,
   sanitizeWindowsPublish,
   windowsPublishHasPluginEntries
 } = require("../tools/dev-publish.js");
@@ -320,6 +321,56 @@ test("windowsPublishHasPluginEntries: 空壳判为无条目、有 <jsplugin(onli
   assert.strictEqual(windowsPublishHasPluginEntries('<jsplugins>\n  <jspluginonline name="x"/>\n</jsplugins>'), true);
   assert.strictEqual(windowsPublishHasPluginEntries('<jsplugins>\n  <jsplugin name="offline" install="1"/>\n</jsplugins>'), true);
 });
+
+test("Linux dev cleanup 摘掉 dev 的 lingxi-ai、保留安装版 lingxi-ai-{host} 与其它插件，并在只剩下 dev 条目时删文件", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "lingxi-linux-publish-"));
+  const mixedDir = path.join(root, "mixed");
+  const devOnlyDir = path.join(root, "dev-only");
+  const keepDir = path.join(root, "installed-only");
+  const missingDir = path.join(root, "missing");
+  try {
+    fs.mkdirSync(mixedDir, { recursive: true });
+    fs.mkdirSync(devOnlyDir, { recursive: true });
+    fs.mkdirSync(keepDir, { recursive: true });
+
+    fs.writeFileSync(path.join(mixedDir, "publish.xml"), `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<jsplugins>
+  <jspluginonline name="other-addon" type="wps" url="http://127.0.0.1:3999/" enable="enable" install="null"/>
+  <jspluginonline name="lingxi-ai-wps" type="wps" url="http://127.0.0.1:3889/wps/" enable="enable" install="null"/>
+  <jspluginonline name="lingxi-ai" type="wps" url="http://127.0.0.1:3889/" debug="" enable="enable_dev" install="null"/>
+</jsplugins>
+`, "utf8");
+    fs.writeFileSync(path.join(devOnlyDir, "publish.xml"), `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<jsplugins>
+  <jspluginonline name="lingxi-ai" type="wps" url="http://127.0.0.1:3889/" debug="" enable="enable_dev" install="null"/>
+</jsplugins>
+`, "utf8");
+    const installedOnly = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<jsplugins>
+  <jspluginonline name="lingxi-ai-wps" type="wps" url="http://127.0.0.1:3889/wps/" enable="enable" install="null"/>
+</jsplugins>
+`;
+    fs.writeFileSync(path.join(keepDir, "publish.xml"), installedOnly, "utf8");
+
+    const removed = removeLinuxDevPublish({ dirs: [mixedDir, devOnlyDir, keepDir, missingDir] });
+
+    assert.strictEqual(removed, 2);
+    const mixedAfter = fs.readFileSync(path.join(mixedDir, "publish.xml"), "utf8");
+    assert.match(mixedAfter, /name="other-addon"/);
+    assert.match(mixedAfter, /name="lingxi-ai-wps"/);
+    assert.doesNotMatch(mixedAfter, /name="lingxi-ai"/);
+    // 只剩 dev 条目的目录：删文件，不留空壳（否则下次开 WPS 去连已停掉的端口）
+    assert.strictEqual(fs.existsSync(path.join(devOnlyDir, "publish.xml")), false);
+    // 只有安装版条目：不动
+    assert.strictEqual(fs.readFileSync(path.join(keepDir, "publish.xml"), "utf8"), installedOnly);
+    // 不存在 / 传空 dirs：no-op
+    assert.strictEqual(removeLinuxDevPublish({ dirs: [missingDir] }), 0);
+    assert.strictEqual(removeLinuxDevPublish({}), 0);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 
 test("sanitizeWindowsPublish 删掉空壳/带换行空的毒文件，保留有条目的文件，缺文件时 no-op", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lingxi-win-sanitize-"));

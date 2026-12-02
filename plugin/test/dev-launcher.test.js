@@ -65,6 +65,13 @@ test("Windows dev removes temporary publish entries on shutdown after killing wp
   assert.match(devJs, /for \(const child of \[proxy,[\s\S]*cleanupWindowsDebugPublish\(\)/);
 });
 
+test("Linux dev removes temporary publish entries on shutdown after stopping child processes", () => {
+  // Linux 之前只写不清：dev 停了 publish.xml 还指着 127.0.0.1:3889，下次开 WPS 加载项起不来。
+  assert.match(devJs, /function cleanupLinuxDebugPublish/);
+  assert.match(devJs, /removeLinuxDevPublish\(\{\s*dirs:\s*getLinuxPublishDirs\(\)\s*\}\)/);
+  assert.match(devJs, /for \(const child of \[proxy,[\s\S]*cleanupLinuxDebugPublish\(\)/);
+});
+
 test("Windows dev sanitizes a leftover empty publish.xml before wpsjs debug starts", () => {
   // 空壳 publish.xml 会让 wpsjs 每次写空、丢注册；启动前必须先清，且发生在 wpsjs spawn 之前
   assert.match(devJs, /sanitizeWindowsPublish/);
