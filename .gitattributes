@@ -11,6 +11,12 @@ plugin/install-permanent-windows.bat  text eol=crlf !working-tree-encoding
 # pkg preinstall/postinstall 没扩展名,显式标 LF,否则 Win 上拉下来 CRLF,Mac 跑 #!shebang\r 会失败
 installer-mac/scripts/preinstall  text eol=lf
 installer-mac/scripts/postinstall text eol=lf
+# deb 维护脚本同样没扩展名,Win 上 checkout 成 CRLF 后 shebang 会被读成 /bin/sh\r,
+# dpkg 执行报 "无法执行 prerm maintainer script…没有那个文件或目录"（issue #13）
+installer-linux/debian/postinst text eol=lf
+installer-linux/debian/prerm    text eol=lf
+# rpm spec 也要 LF,否则 rpmbuild 解析 %post/%preun 会把 \r 带进脚本
+installer-linux/rpm/lingxi-ai.spec text eol=lf
 # .command 文件双击在 Mac Terminal 执行,也得 LF
 *.command    text eol=lf
 # AppleScript 源文件 osacompile 读它,LF 是安全选择
