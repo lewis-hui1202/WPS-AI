@@ -182,6 +182,97 @@ test("Linux 主面板复用同一个浮动 TaskPane，不再每次点击都 Show
   assert.equal(pane.Visible, true);
 });
 
+test("Linux 浮动面板被其它窗口盖住后再点 ribbon：先隐藏、再原位置显示，不新建 CEF 页面", () => {
+  const timers = [];
+  const store = new Map();
+  let createCount = 0;
+  const pane = { ID: "pane-linux", Visible: false, DockPosition: 0, Width: 0, Height: 0, Left: 0, Top: 0 };
+  const { sandbox, calls } = loadAdapter({
+    navigator: { userAgent: "Mozilla/5.0 (X11; Linux x86_64)", platform: "Linux x86_64" },
+    setTimeout(fn, ms) { timers.push({ fn, ms }); return timers.length; },
+    clearTimeout() {},
+    Application: {
+      ActiveDocument: { FullName: "/tmp/example.docx", Saved: true },
+      PluginStorage: {
+        getItem(key) { return store.get(key) || null; },
+        setItem(key, value) { store.set(key, String(value)); },
+        removeItem(key) { store.delete(key); }
+      },
+      CreateTaskPane(url) { createCount += 1; calls.taskPaneUrl = url; return pane; },
+      GetTaskPane() { return pane; },
+      ShowDialog() { calls.showDialog = true; }
+    }
+  });
+
+  sandbox.OnAction({ id: "openWpsAiPane" });
+  assert.equal(createCount, 1);
+  assert.equal(pane.DockPosition, 4);
+  assert.equal(pane.Visible, true);
+  assert.equal(timers.length, 0, "首次打开只需要显示，不需要先隐藏");
+
+  // 模拟用户拖动/缩放过面板
+  pane.Width = 517;
+  pane.Height = 803;
+  pane.Left = 120;
+  pane.Top = 80;
+  calls.taskPaneUrl = undefined;
+
+  // 面板只是被别的窗口盖住，Visible 仍是 true
+  sandbox.OnAction({ id: "openWpsAiPane" });
+  assert.equal(createCount, 1, "不能新建 TaskPane / CEF 页面");
+  assert.equal(calls.taskPaneUrl, undefined);
+  assert.equal(calls.showDialog, undefined);
+  assert.equal(pane.Visible, false, "应先把窗口隐藏，让宿主重新 map 一次");
+
+  const raiseTimer = timers.find((t) => t.ms === 60);
+  assert.ok(raiseTimer, "应排一个隐藏后重新显示的定时器");
+
+  // 隐藏/显示过程中再点：不能叠加第二次 hide/show
+  sandbox.OnAction({ id: "openWpsAiPane" });
+  assert.equal(timers.filter((t) => t.ms === 60).length, 1);
+
+  raiseTimer.fn();
+  assert.equal(pane.Visible, true);
+  assert.equal(pane.DockPosition, 4, "重新显示后仍是浮动窗格");
+  assert.equal(pane.Width, 517, "用户拖出来的宽度要保留");
+  assert.equal(pane.Height, 803, "用户拖出来的高度要保留");
+  assert.equal(pane.Left, 120, "窗口位置要保留");
+  assert.equal(pane.Top, 80, "窗口位置要保留");
+
+  // 刚抬完的 800ms 内连点，不再重复隐藏/显示
+  sandbox.OnAction({ id: "openWpsAiPane" });
+  assert.equal(timers.filter((t) => t.ms === 60).length, 1);
+  assert.equal(pane.Visible, true);
+});
+
+test("Linux 停靠兜底时不 hide/show，交给 WPS 主窗口一起到前", () => {
+  const timers = [];
+  const store = new Map();
+  const pane = { ID: "pane-linux-docked", Visible: false, DockPosition: 0, Width: 0, Height: 0 };
+  const { sandbox } = loadAdapter({
+    navigator: { userAgent: "Mozilla/5.0 (X11; Linux x86_64)", platform: "Linux x86_64" },
+    setTimeout(fn, ms) { timers.push({ fn, ms }); return timers.length; },
+    clearTimeout() {},
+    Application: {
+      ActiveDocument: { FullName: "/tmp/example.docx", Saved: true },
+      PluginStorage: {
+        getItem(key) { return store.get(key) || null; },
+        setItem(key, value) { store.set(key, String(value)); },
+        removeItem(key) { store.delete(key); }
+      },
+      CreateTaskPane() { return pane; },
+      GetTaskPane() { return pane; }
+    }
+  });
+
+  sandbox.OnAction({ id: "openWpsAiPane" });
+  // WPS 不支持浮动时退化成右侧停靠
+  pane.DockPosition = 2;
+  sandbox.OnAction({ id: "openWpsAiPane" });
+  assert.equal(pane.Visible, true);
+  assert.equal(timers.filter((t) => t.ms === 60).length, 0, "停靠窗格不应被隐藏重建");
+});
+
 test("mac/linux ribbon 快捷生图也打开 dialog 而不是右侧 TaskPane", () => {
   const { sandbox, calls, storage } = loadAdapter({
     navigator: { userAgent: "Mac OS X", platform: "MacIntel" },

@@ -1202,6 +1202,76 @@
     } catch (e) { /* 不支持 Left/Top 就忍了 */ }
   }
 
+  // 浮动面板被别的窗口盖住后，再点 ribbon「打开文小舟」时宿主不会把它提到前面：
+  // TaskPane 只有 Visible / DockPosition / 尺寸这些属性，没有 Activate / SetFocus；
+  // 而 Visible 原本就是 true，复用逻辑什么都不做，面板自然还在后面。
+  // 这里用 WPS 唯一支持的办法：先隐藏、再按原位置/原尺寸显示一次 —— 相当于让宿主
+  // 重新 map 这个窗口，窗口管理器会把它抬到最前。
+  //
+  // 只处理 Linux 浮动窗格（DockPosition=4）。停靠窗格是主窗口的一部分，点 ribbon 时
+  // 主窗口到前它自然就在前面，不需要也不应该 hide/show。
+  // 只切 Visible，不新建 TaskPane/CEF 页面（否则会回到连续开关白屏的老问题）。
+  const PANE_RAISE_HIDE_MS = 60;
+  let _paneRaise = { timer: 0, at: 0 };
+  function raiseFloatingTaskPane(pane, tag) {
+    if (!pane || !preferFloatingTaskPane()) return false;
+    let visible = false;
+    try {
+      const v = pane.Visible;
+      visible = !(v === false || v === 0);
+    } catch (e) {
+      return false;
+    }
+    if (!visible) return false; // 隐藏状态走正常显示，不需要「先隐再显」
+    let dock = null;
+    try { dock = Number(pane.DockPosition); } catch (e) { dock = null; }
+    // WPS 不支持浮动时会退化成停靠：这种窗格跟着主窗口即可。
+    // DockPosition 读不到时按浮动处理（Linux 上窗格本来就是我们按 4 创建的）。
+    if (Number.isFinite(dock) && dock !== 4) return false;
+    const now = Date.now();
+    if (_paneRaise.timer) return true;       // 已经在隐藏/显示中
+    if (now - _paneRaise.at < 800) return true; // 快速连点只抬一次
+
+    // 记住用户自己拖出来的位置和大小；重新显示时原样恢复
+    let geo = null;
+    try {
+      geo = {
+        width: "Width" in pane ? Number(pane.Width) : null,
+        height: "Height" in pane ? Number(pane.Height) : null,
+        left: "Left" in pane ? Number(pane.Left) : null,
+        top: "Top" in pane ? Number(pane.Top) : null
+      };
+    } catch (e) { geo = null; }
+
+    try {
+      pane.Visible = false;
+    } catch (e) {
+      return false;
+    }
+    _paneRaise.at = now;
+    traceStatic("adapter.raiseFloatingPane.hide", tag || "");
+
+    _paneRaise.timer = setTimeout(() => {
+      _paneRaise.timer = 0;
+      try {
+        // 个别版本重新显示会把浮动窗格落回停靠/默认尺寸，这里恢复原来的状态
+        try { if (Number(pane.DockPosition) !== 4) pane.DockPosition = 4; } catch (e) {}
+        if (geo) {
+          try { if (Number.isFinite(geo.width) && "Width" in pane) pane.Width = geo.width; } catch (e) {}
+          try { if (Number.isFinite(geo.height) && "Height" in pane) pane.Height = geo.height; } catch (e) {}
+          try { if (Number.isFinite(geo.left) && "Left" in pane) pane.Left = geo.left; } catch (e) {}
+          try { if (Number.isFinite(geo.top) && "Top" in pane) pane.Top = geo.top; } catch (e) {}
+        }
+        pane.Visible = true;
+        traceStatic("adapter.raiseFloatingPane.show", tag || "");
+        debugLog("raiseFloatingPane", { via: tag || "", dock: 4 });
+      } catch (e) {
+        debugLog("raiseFloatingPane.failed", { via: tag || "", message: e?.message || String(e) });
+      }
+    }, PANE_RAISE_HIDE_MS);
+    return true;
+  }
+
   function handleRibbonAction(control) {
     const id = getRibbonControlId(control);
     traceStatic("adapter.OnAction", id);
@@ -1410,8 +1480,10 @@
       const existingId = readStorageItem(storageHost, TASKPANE_STORAGE_KEY);
       const reusePane = (pane, tag) => {
         if (!pane) return false;
+        let raised = false;
         try {
           if (!pane.Visible) pane.Visible = true;
+          else raised = raiseFloatingTaskPane(pane, tag);
           // ribbon 触发的 ensureTaskPaneVisible 也重新写默认宽度（同 toggleTaskPane 的考量）
           // 浮动窗格例外：Width 是窗口宽度，别把用户拖出来的尺寸改掉。
           if (!preferFloatingTaskPane()) {
@@ -1424,7 +1496,8 @@
         debugLog("ensureTaskPaneVisible.reuse", {
           existingId: existingId || "",
           via: tag,
-          visible: pane.Visible
+          visible: pane.Visible,
+          raised
         });
         rememberTaskPane(app, pane);
         return true;
