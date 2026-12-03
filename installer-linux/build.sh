@@ -72,6 +72,17 @@ DIST_DIR="$ROOT_DIR/dist"
 WORK_DIR="$SCRIPT_DIR/build"
 STAGING="$WORK_DIR/staging"
 
+# 去掉 CRLF 行尾。仓库里没扩展名的维护脚本在 Windows 上 checkout 可能带 \r，
+# 打成包后 shebang 变成 "#!/bin/sh\r"，dpkg 执行报 "没有那个文件或目录"（issue #13）。
+# 打包前统一转 LF，不依赖 .gitattributes 是否生效。
+strip_crlf() {
+  for f in "$@"; do
+    [ -f "$f" ] || continue
+    tr -d '\r' < "$f" > "$f.crlf.$$"
+    mv "$f.crlf.$$" "$f"
+  done
+}
+
 PKG_NAME="lingxi-ai"
 
 # ---- 架构归一化 ----
@@ -312,6 +323,7 @@ EOF
 
     cp "$SCRIPT_DIR/debian/postinst" "$DEB_ROOT/DEBIAN/postinst"
     cp "$SCRIPT_DIR/debian/prerm"    "$DEB_ROOT/DEBIAN/prerm"
+    strip_crlf "$DEB_ROOT/DEBIAN/postinst" "$DEB_ROOT/DEBIAN/prerm"
     chmod 0755 "$DEB_ROOT/DEBIAN/postinst" "$DEB_ROOT/DEBIAN/prerm"
 
     rm -f "$DEB_PATH"
@@ -414,6 +426,7 @@ if [ "$WANT_RPM" = "1" ]; then
         echo "#!/bin/bash"
         sed -n '/^%preun$/,/^%[a-z]/{/^%[a-z]/d;p;}' "$SCRIPT_DIR/rpm/lingxi-ai.spec"
       } > "$PREUN_SH"
+      strip_crlf "$POST_SH" "$PREUN_SH"
       chmod +x "$POST_SH" "$PREUN_SH"
 
       # Mac 上 fpm 走 rpmbuild 后端时容易踩 rpmrc/平台不识别问题（exit code 为空），
@@ -460,6 +473,7 @@ if [ "$WANT_RPM" = "1" ]; then
       mkdir -p "$RPM_TOP"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
       ( cd "$WORK_DIR" && tar -czf "$RPM_TOP/SOURCES/lingxi-ai-payload-$VERSION.tar.gz" lingxi-ai-payload )
       cp "$SCRIPT_DIR/rpm/lingxi-ai.spec" "$RPM_TOP/SPECS/lingxi-ai.spec"
+      strip_crlf "$RPM_TOP/SPECS/lingxi-ai.spec"
       set +e
       rpmbuild -bb "$RPM_TOP/SPECS/lingxi-ai.spec" \
         --define "_topdir $RPM_TOP" \

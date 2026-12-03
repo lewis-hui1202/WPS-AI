@@ -26,3 +26,13 @@ bash build.sh --arch loongarch64 # 龙芯（不带内置 node，装时用系统 
 面向用户的安装包下载、各发行版安装步骤、常见问题，请访问官网：
 
 👉 **https://wps-ai.llteac.cn/**
+
+### 旧包卡在 dpkg（维护脚本 CRLF）
+
+1.4.8 之前的 `.deb` 若在 Windows 上打包，`postinst` / `prerm` 可能带 CRLF 行尾，`apt`/`dpkg` 会报「无法执行 … maintainer script…没有那个文件或目录」。已在构建时统一转 LF；已装坏的机器可先修复脚本再卸载：
+
+```bash
+sudo sed -i 's/\r$//' /var/lib/dpkg/info/lingxi-ai.postinst /var/lib/dpkg/info/lingxi-ai.prerm
+sudo apt purge lingxi-ai
+```
+
