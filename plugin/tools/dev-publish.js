@@ -54,7 +54,8 @@ function buildDevPublishXml(existingXml, options) {
 // 匹配一个完整的 jsplugin 子节点（online 或离线），不依赖“一行一条”的排版。
 // 先匹配自闭合，再匹配带闭合标签的形式；[\s\S] 允许属性/内容跨行。
 const PLUGIN_ENTRY_RE = /<jsplugin(?:online)?\b[^>]*\/>|<jsplugin(?:online)?\b[^>]*>[\s\S]*?<\/jsplugin(?:online)?\s*>/gi;
-const DEV_ENTRY_RE = /<jspluginonline\b[^>]*\bname\s*=\s*(["'])lingxi-ai(?:-dev[A-Za-z0-9_-]*)?\1[^>]*\/>/gi;
+// 同时覆盖自闭合 <.../> 与成对标签 <...></jspluginonline> 两种写法。
+const DEV_ENTRY_RE = /<jspluginonline\b[^>]*\bname\s*=\s*(["'])lingxi-ai(?:-dev[A-Za-z0-9_-]*)?\1[^>]*\/>|<jspluginonline\b[^>]*\bname\s*=\s*(["'])lingxi-ai(?:-dev[A-Za-z0-9_-]*)?\2[^>]*>[\s\S]*?<\/jspluginonline\s*>/gi;
 
 function removeDevPublishEntries(xml) {
   // 按 XML 节点删除 dev 自己的条目，而不是按行删。publish.xml 是多个插件共用的，

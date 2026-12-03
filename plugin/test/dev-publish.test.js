@@ -401,6 +401,20 @@ test("Linux/Win cleanup 按节点删除：dev 与其它插件同一行时不误�
     assert.match(closingAfter, /name="other-addon"/);
     assert.match(closingAfter, /<\/jsplugins>/);
 
+    // 成对标签 <jspluginonline ...></jspluginonline> 也要按节点删除
+    const paired = path.join(root, "paired");
+    fs.mkdirSync(paired, { recursive: true });
+    fs.writeFileSync(
+      path.join(paired, "publish.xml"),
+      `<jsplugins>\n  <jspluginonline name="other-addon" type="wps" url="http://x/"/>\n  <jspluginonline name="lingxi-ai" type="wps" url="http://127.0.0.1:3889/" debug="" enable="enable_dev" install="null">\n  </jspluginonline>\n</jsplugins>\n`,
+      "utf8"
+    );
+    removeLinuxDevPublish({ dirs: [paired] });
+    const pairedAfter = fs.readFileSync(path.join(paired, "publish.xml"), "utf8");
+    assert.match(pairedAfter, /name="other-addon"/);
+    assert.doesNotMatch(pairedAfter, /lingxi-ai/);
+    assert.match(pairedAfter, /<\/jsplugins>/);
+
     // 启动合并同样要保留同一行里的其它插件
     const merged = buildDevPublishXml(
       `<jsplugins>\n  <jspluginonline name="other-addon" type="wps" url="http://x/"/><jspluginonline name="lingxi-ai" type="wps" url="http://127.0.0.1:3889/" debug="" enable="enable_dev" install="null"/>\n</jsplugins>`,
