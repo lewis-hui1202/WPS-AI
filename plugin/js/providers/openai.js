@@ -450,7 +450,8 @@
     // 规划只要求模型回一个很小的 JSON。DeepSeek V4 等模型默认开启思考，
     // 省略参数时 512 个 max_tokens 可能全被 reasoning 吃掉、content 为空，
     // 导致规划恒定失败退回规则守卫。这里固定按「关闭思考」下发；
-    // 不支持显式关闭的模型 buildThinkingParams 返回 null，不影响原请求。
+    // GLM-5.3 这类不支持关闭的模型会被降级为最低档 low（无法完全关闭），
+    // 普通模型则返回 null，不影响原请求。
     const plannerThinking = global.WpsAiCapabilities?.buildThinkingParams("openai", null, model);
     if (plannerThinking) Object.assign(body, plannerThinking);
     if (isOllamaConfig(config)) {

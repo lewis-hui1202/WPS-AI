@@ -572,41 +572,40 @@
     return isRateLimitError(error) ? "请求过于频繁，触发接口限流" : null;
   }
 
-  // 思考强度：default / off / low / medium / high。点 header 上的 🧠 chip 切换，存 localStorage。
+  // 思考强度：default / off / low / medium / high。点 header 上的 🧠 chip 切换。
   // default = 请求体里完全不添加思考参数，让模型使用自己的默认行为。
-  const THINKING_LEVEL_KEY = "lingxi_ai_thinking_level_v1";
-  const THINKING_LEVELS = ["default", "off", "low", "medium", "high"];
-  const THINKING_LEVEL_LABEL = { default: "默认", off: "关", low: "低", medium: "中", high: "高" };
-  function readThinkingLevel() {
-    try {
-      const v = global.WpsAiStore.getItem(THINKING_LEVEL_KEY);
-      return THINKING_LEVELS.includes(v) ? v : "default";
-    } catch (e) { return "default"; }
+  // 偏好读写与「模型不支持关闭时临时回退」的解析都在 WpsAiChatThinkingLevel：
+  // 回退只影响当前模型，不写回全局偏好（否则切一次模型就永久改了用户设置）。
+  const THINKING_LEVEL_LABEL = global.WpsAiChatThinkingLevel.LABELS;
+  function readThinkingLevel() { return global.WpsAiChatThinkingLevel.read(); }
+  function writeThinkingLevel(level) { return global.WpsAiChatThinkingLevel.write(level); }
+  function resolveThinkingForModel(modelId, selected) {
+    return global.WpsAiChatThinkingLevel.resolve(
+      selected == null ? readThinkingLevel() : selected,
+      modelId
+    );
   }
-  function writeThinkingLevel(level) {
-    try { global.WpsAiStore.setItem(THINKING_LEVEL_KEY, level); } catch (e) {}
-  }
-  // 有的模型（如 GLM-5.3）始终开启思考、没有关闭开关。用户选「关」时：
-  // 落成模型允许的最低档，并明确提示，避免 UI 显示「关」但请求仍在思考。
-  function applyThinkingOffFallback(modelId) {
-    if (!modelId) return null;
-    let fallback = null;
-    try { fallback = global.WpsAiCapabilities?.thinkingOffFallback?.(modelId) || null; } catch (e) { fallback = null; }
-    if (!fallback) return null;
-    writeThinkingLevel(fallback);
-    try { updateCapabilityBadges(); } catch (e) {}
+  // 同一模型 + 同一偏好只提示一次，避免每轮发消息都弹 toast；
+  // 切到不需要回退的模型后清空，切回来会再提示一次。
+  let _thinkingFallbackNoticeKey = "";
+  function maybeNotifyThinkingFallback(modelId, resolved) {
+    if (!resolved || !resolved.forced) { _thinkingFallbackNoticeKey = ""; return; }
+    const key = `${modelId}|${resolved.preference}|${resolved.forced}`;
+    if (_thinkingFallbackNoticeKey === key) return;
+    _thinkingFallbackNoticeKey = key;
     showMessage(
-      `当前模型「${modelId}」始终开启思考，不支持关闭；已自动使用最低强度「${THINKING_LEVEL_LABEL[fallback] || fallback}」。`,
+      `当前模型「${modelId}」始终开启思考，不支持关闭；本轮使用最低强度「${THINKING_LEVEL_LABEL[resolved.forced] || resolved.forced}」。`
+        + `全局偏好仍为「${THINKING_LEVEL_LABEL[resolved.preference] || resolved.preference}」，切换模型后恢复。`,
       "info",
       { duration: 6000 }
     );
-    return fallback;
   }
-  // 切换模型后立刻检查：如果之前存的是「关」，而新模型不支持关闭，
-  // 就当场落成最低档并提示，而不是等用户发消息才处理。
-  function normalizeThinkingAfterModelSwitch() {
-    if (readThinkingLevel() !== "off") return;
-    applyThinkingOffFallback(getActiveChatModel().modelId);
+  // 用户切换模型后立刻检查：如果存的是「关」而新模型不支持关闭，只提示本轮临时回退，
+  // 不改写全局偏好，也不等用户发消息才处理。只在真实 change 事件里调用，
+  // 避免启动/刷新模型列表时重复弹提示。
+  function notifyThinkingFallbackForActiveModel() {
+    const modelId = getActiveChatModel().modelId;
+    maybeNotifyThinkingFallback(modelId, resolveThinkingForModel(modelId));
   }
 
   // 当前会话的待发送附件
@@ -1920,9 +1919,9 @@
       reviseManageAll("reject_all");
     });
     bindChatAttachmentDrop();
-    // 模型切换时先校正思考档位（如「关」遇到不支持关闭的模型），再重渲能力 chip
+    // 模型切换时先检查思考档位（如「关」遇到不支持关闭的模型），再重渲能力 chip
     els.modelSelect?.addEventListener("change", () => {
-      normalizeThinkingAfterModelSwitch();
+      notifyThinkingFallbackForActiveModel();
       updateCapabilityBadges();
     });
     // 思考强度 chip 点击 → 上方弹出强度列表（默认/关/低/中/高），勾选当前项，点某项才切换
@@ -1937,10 +1936,17 @@
       const menu = document.createElement("div");
       menu.className = "thinking-menu";
       const order = ["default", "off", "low", "medium", "high"];
-      menu.innerHTML = '<div class="thinking-menu-title">思考强度</div>' + order.map((lv) =>
+      const resolved = resolveThinkingForModel(getActiveChatModel().modelId, cur);
+      const fallbackNote = resolved.forced
+        ? `<div class="thinking-menu-note">当前模型不支持关闭，暂用「${THINKING_LEVEL_LABEL[resolved.forced] || resolved.forced}」</div>`
+        : "";
+      const effectiveLevel = resolved.forced ? resolved.forced : cur;
+      menu.innerHTML = '<div class="thinking-menu-title">思考强度</div>' + fallbackNote + order.map((lv) =>
         `<button type="button" class="thinking-menu-item${lv === cur ? " active" : ""}" data-level="${lv}">`
         + `<span class="thinking-menu-check">${lv === cur ? THINKING_CHECK_SVG : ""}</span>`
-        + `<span>${THINKING_LEVEL_LABEL[lv]}</span></button>`
+        + `<span>${THINKING_LEVEL_LABEL[lv]}`
+        + `${resolved.forced && lv === effectiveLevel ? '<span class="thinking-menu-effective">当前生效</span>' : ""}`
+        + `</span></button>`
       ).join("");
       const rect = anchor.getBoundingClientRect();
       // chip 现在靠右（发送按钮左侧），按右边对齐、向左展开，避免菜单溢出面板右缘
@@ -1952,14 +1958,16 @@
         const lv = item.getAttribute("data-level");
         closeThinkingMenu();
         if (!lv) return;
-        // 始终思考的模型（GLM-5.3）：点「关」直接落成最低档并提示，不写入 off。
-        if (lv === "off") {
-          const fallback = applyThinkingOffFallback(getActiveChatModel().modelId);
-          if (fallback) return;
-        }
-        if (lv !== readThinkingLevel()) {
-          writeThinkingLevel(lv);
-          updateCapabilityBadges();
+        // 用户显式点选才写全局偏好。始终思考的模型（GLM-5.3）也照样保存「关」，
+        // 避免用户的点击被吞掉；当前模型本轮临时回退到最低档，切回其他模型后恢复。
+        const changed = lv !== readThinkingLevel();
+        if (changed) writeThinkingLevel(lv);
+        updateCapabilityBadges();
+        const modelId = getActiveChatModel().modelId;
+        const resolved = resolveThinkingForModel(modelId, lv);
+        maybeNotifyThinkingFallback(modelId, resolved);
+        if (resolved.forced) return;
+        if (changed) {
           showMessage(
             lv === "default"
               ? "思考强度：默认（请求里不添加思考参数）"
@@ -2936,7 +2944,6 @@
     });
     els.modelSelect.value = pickedItem.modelId;
     setActiveChatModel(pickedItem.providerId, pickedItem.modelId);
-    normalizeThinkingAfterModelSwitch();
     renderMultiModelPopup(items, pickedItem);
     updateCapabilityBadges();
   }
@@ -3117,13 +3124,18 @@
     if (els.capPdf) els.capPdf.classList.toggle("hidden", !cap.pdf);
     if (els.capThinking) {
       els.capThinking.classList.toggle("hidden", !cap.thinking);
-      const level = readThinkingLevel();
+      const preference = readThinkingLevel();
+      const resolved = resolveThinkingForModel(model, preference);
+      const level = resolved.forced ? resolved.level : preference;
       els.capThinking.dataset.level = level;
+      els.capThinking.dataset.preference = preference;
       const lbl = document.getElementById("capThinkingLevel");
       if (lbl) lbl.textContent = THINKING_LEVEL_LABEL[level] || "默认";
-      els.capThinking.title = level === "default"
-        ? "思考强度：默认（请求里不添加思考参数，点击切换）"
-        : `思考强度：${THINKING_LEVEL_LABEL[level]}（点击切换）`;
+      els.capThinking.title = resolved.forced
+        ? `当前模型不支持关闭思考，临时使用「${THINKING_LEVEL_LABEL[level] || level}」；全局偏好仍为「${THINKING_LEVEL_LABEL[preference] || preference}」，切换模型后恢复。`
+        : level === "default"
+          ? "思考强度：默认（请求里不添加思考参数，点击切换）"
+          : `思考强度：${THINKING_LEVEL_LABEL[level]}（点击切换）`;
     }
     // 下拉按钮的 label / 能力 chip / popup 高亮交给 renderMultiModelPopup 统一管，
     // 这里只刷头部能力 chip 颜色和聊天工具栏的附件警告
@@ -9397,15 +9409,14 @@
       // 思考强度：模型支持深度思考时把用户选的 level 传下去；off 归一成 null，
       // 由 buildThinkingParams 决定是「省略参数」还是「显式 disabled」（DeepSeek V4 必须显式关）。
       // 「默认」原样传给 buildThinkingParams，由它返回 null（请求体不加任何思考参数）。
-      // 始终思考的模型（GLM-5.3）没有关闭开关：off 落成最低档并提示用户。
+      // 始终思考的模型（GLM-5.3）没有关闭开关：off 只在本轮临时回退到最低档，
+      // 不写回全局偏好（切回其他模型仍恢复「关」）。
+      const thinkingEnabled = isThinkingModel(model);
       const selectedThinking = readThinkingLevel();
-      let thinkingLevel = isThinkingModel(model)
-        ? (selectedThinking === "off" ? null : selectedThinking)
-        : null;
-      if (isThinkingModel(model) && selectedThinking === "off") {
-        const fallback = applyThinkingOffFallback(model);
-        if (fallback) thinkingLevel = fallback;
-      }
+      const resolvedThinking = resolveThinkingForModel(model, selectedThinking);
+      maybeNotifyThinkingFallback(model, resolvedThinking);
+      let thinkingLevel = thinkingEnabled ? resolvedThinking.level : null;
+      if (thinkingLevel === "off") thinkingLevel = null;
 
       // 把 runWithTools 的事件处理抽出来，方便包到自动重试循环里
       let eventsFiredThisAttempt = false;

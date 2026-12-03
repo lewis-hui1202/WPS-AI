@@ -92,14 +92,14 @@ test("DeepSeek V4.1 Flash：默认思考，关闭时必须显式下发 thinking.
   assert.equal(capabilities.buildThinkingParams("openai", "default", model), null);
 });
 
-test("GLM-5.3：始终开启思考，关闭请求降级为 low 并提示", () => {
+test("GLM-5.3：始终开启思考，关闭请求临时降级为 low", () => {
   const capabilities = loadCapabilities();
   const model = "glm-5.3";
   assert.equal(capabilities.supportsThinking(model), true);
   assert.equal(capabilities.supportsThinking("zhipu/glm-5.3"), true);
   assert.equal(capabilities.thinkingOffFallback(model), "low");
 
-  // 关：没有关闭开关，降级成最低档 low（不发送 thinking 字段）
+  // 关：没有关闭开关，请求参数临时降级成最低档 low（不发送 thinking 字段）
   assert.deepEqual(
     JSON.parse(JSON.stringify(capabilities.buildThinkingParams("openai", null, model))),
     { reasoning_effort: "low" }

@@ -300,7 +300,8 @@
   }
 
   // 模型不支持关闭思考时返回应降级的最低 UI 档位（目前是 GLM-5.3 的 low）；
-  // 支持关闭 / 不是特殊家族 → null。app 层用它提示用户并把「关」落成最低档。
+  // 支持关闭 / 不是特殊家族 → null。app 层用它计算当前模型的临时回退档位，
+  // 但不写回全局偏好（切回支持关闭的模型后仍恢复「关」）。
   function thinkingOffFallback(modelId) {
     const profile = openAiThinkingProfile(modelId);
     return profile && profile.supportsOff === false

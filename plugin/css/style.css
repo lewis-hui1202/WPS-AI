@@ -9523,6 +9523,8 @@ body.pure-mode .image-gen-panel.hidden { display: none; }
 /* 思考强度上弹菜单（关/低/中/高，勾选当前项）——样式同「新增 MCP」下拉，只是向上弹 */
 .thinking-menu { position: fixed; z-index: 10000; background: var(--bg, #fff); border: 1px solid var(--border, #d1d9e6); border-radius: 8px; box-shadow: 0 -6px 24px rgba(0,0,0,.15); padding: 4px; min-width: 118px; display: flex; flex-direction: column; }
 .thinking-menu-title { font-size: 11px; font-weight: 600; color: var(--muted, #6b7280); padding: 5px 10px 4px; border-bottom: 1px solid var(--border, #eef2f7); margin-bottom: 2px; }
+.thinking-menu-note { font-size: 11px; color: var(--muted, #6b7280); padding: 4px 10px 5px; max-width: 180px; line-height: 1.4; }
+.thinking-menu-effective { margin-left: 5px; padding: 1px 4px; border-radius: 3px; font-size: 10px; color: var(--primary, #2563eb); background: var(--primary-soft, #e8f0ff); }
 .thinking-menu-item { display: flex; align-items: center; gap: 6px; text-align: left; background: none; border: none; padding: 7px 10px; border-radius: 6px; font-size: 13px; color: var(--text, #1f2329); cursor: pointer; font-family: inherit; }
 .thinking-menu-item:hover { background: var(--surface, #f5f7fa); }
 .thinking-menu-item.active { color: var(--primary, #2563eb); }
