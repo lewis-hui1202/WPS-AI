@@ -371,6 +371,48 @@ test("Linux dev cleanup 摘掉 dev 的 lingxi-ai、保留安装版 lingxi-ai-{ho
   }
 });
 
+test("Linux/Win cleanup 按节点删除：dev 与其它插件同一行时不误删，也不破坏 XML", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "lingxi-sameline-publish-"));
+  try {
+    // dev 与 other-addon 同一行 → 只删 dev 节点，other-addon 必须保留
+    const mixed = path.join(root, "mixed");
+    fs.mkdirSync(mixed, { recursive: true });
+    fs.writeFileSync(
+      path.join(mixed, "publish.xml"),
+      `<jsplugins>\n  <jspluginonline name="other-addon" type="wps" url="http://x/"/><jspluginonline name="lingxi-ai" type="wps" url="http://127.0.0.1:3889/" debug="" enable="enable_dev" install="null"/>\n</jsplugins>\n`,
+      "utf8"
+    );
+    removeLinuxDevPublish({ dirs: [mixed] });
+    const mixedAfter = fs.readFileSync(path.join(mixed, "publish.xml"), "utf8");
+    assert.match(mixedAfter, /name="other-addon"/);
+    assert.doesNotMatch(mixedAfter, /name="lingxi-ai"/);
+    assert.match(mixedAfter, /<\/jsplugins>/);
+
+    // dev 与 </jsplugins> 同一行 → 删节点后仍保留完整根闭合
+    const closing = path.join(root, "closing");
+    fs.mkdirSync(closing, { recursive: true });
+    fs.writeFileSync(
+      path.join(closing, "publish.xml"),
+      `<jsplugins>\n  <jspluginonline name="other-addon" type="wps" url="http://x/"/>\n  <jspluginonline name="lingxi-ai" type="wps" url="http://127.0.0.1:3889/" debug="" enable="enable_dev" install="null"/></jsplugins>\n`,
+      "utf8"
+    );
+    removeLinuxDevPublish({ dirs: [closing] });
+    const closingAfter = fs.readFileSync(path.join(closing, "publish.xml"), "utf8");
+    assert.match(closingAfter, /name="other-addon"/);
+    assert.match(closingAfter, /<\/jsplugins>/);
+
+    // 启动合并同样要保留同一行里的其它插件
+    const merged = buildDevPublishXml(
+      `<jsplugins>\n  <jspluginonline name="other-addon" type="wps" url="http://x/"/><jspluginonline name="lingxi-ai" type="wps" url="http://127.0.0.1:3889/" debug="" enable="enable_dev" install="null"/>\n</jsplugins>`,
+      { port: 3889 }
+    );
+    assert.match(merged, /name="other-addon"/);
+    assert.equal((merged.match(/name="lingxi-ai"/g) || []).length, 1);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 
 test("sanitizeWindowsPublish 删掉空壳/带换行空的毒文件，保留有条目的文件，缺文件时 no-op", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lingxi-win-sanitize-"));

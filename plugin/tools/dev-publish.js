@@ -51,13 +51,24 @@ function buildDevPublishXml(existingXml, options) {
   ].join("\n");
 }
 
+// 匹配一个完整的 jsplugin 子节点（online 或离线），不依赖“一行一条”的排版。
+// 先匹配自闭合，再匹配带闭合标签的形式；[\s\S] 允许属性/内容跨行。
+const PLUGIN_ENTRY_RE = /<jsplugin(?:online)?\b[^>]*\/>|<jsplugin(?:online)?\b[^>]*>[\s\S]*?<\/jsplugin(?:online)?\s*>/gi;
+const DEV_ENTRY_RE = /<jspluginonline\b[^>]*\bname\s*=\s*(["'])lingxi-ai(?:-dev[A-Za-z0-9_-]*)?\1[^>]*\/>/gi;
+
+function removeDevPublishEntries(xml) {
+  // 按 XML 节点删除 dev 自己的条目，而不是按行删。publish.xml 是多个插件共用的，
+  // 其它工具/手工编辑可能把多条写在同一个行，按行删会把同行其它插件一起删掉，
+  // 甚至删掉同一行里的 </jsplugins> 留下残缺 XML。
+  return String(xml || "").replace(DEV_ENTRY_RE, "");
+}
+
 function getNonLingxiPublishLines(existingXml) {
-  // 保留除 dev 自己条目外的所有 jspluginonline 行——含安装版 lingxi-ai-{wps,et,wpp,pdf} 与其它厂商插件。
-  // 之前用 !/lingxi-ai/ 会把安装版四条一起删掉：mac dev 启动(buildDevPublishXml)时删、退出
-  // (pruneLingxiPublishXml)时也删 → 「dev 期间/退出后本机安装版消失」。改成只删精确 dev 名。
-  return String(existingXml || "")
-    .split(/\r?\n/)
-    .filter((line) => /jspluginonline/i.test(line) && !isDevPublishLine(line));
+  // 提取除 dev 自己条目外的所有完整 jsplugin 节点——含安装版 lingxi-ai-{wps,et,wpp,pdf}
+  // 与其它厂商插件。按节点提取可避免“同行多条”时误删其它插件。
+  return (String(existingXml || "").match(PLUGIN_ENTRY_RE) || []).filter(
+    (entry) => !isDevPublishLine(entry)
+  );
 }
 
 function pruneLingxiPublishXml(existingXml) {
@@ -131,10 +142,10 @@ function removeWindowsDevPublish(options = {}) {
   try {
     if (!fs.existsSync(target)) return 0;
     const existingXml = fs.readFileSync(target, "utf8");
-    const lines = existingXml.split(/\r?\n/);
-    if (!lines.some(isDevPublishLine)) return 0; // 没有 dev 条目 → 不动（安装版独占时的常态）
+    if (!isDevPublishLine(existingXml)) return 0; // 没有 dev 条目 → 不动（安装版独占时的常态）
 
-    const kept = getKeptWindowsPublishLines(existingXml).join("\n");
+    // 按 XML 节点删除，避免 dev 与其它插件同行时整行误删/留下残缺 XML。
+    const kept = removeDevPublishEntries(existingXml);
     if (!windowsPublishHasPluginEntries(kept)) {
       // 删完没有任何插件条目：直接删掉文件，绝不写 <jsplugins></jsplugins> 空壳。
       // wpsjs debug 用 xml2js 解析「带空白的空 <jsplugins>」时会把节点当成字符串，它的
@@ -165,8 +176,9 @@ function removeLinuxDevPublish(options = {}) {
       const target = path.join(dir, "publish.xml");
       if (!fs.existsSync(target)) continue;
       const existingXml = fs.readFileSync(target, "utf8");
-      if (!existingXml.split(/\r?\n/).some(isDevPublishLine)) continue; // 没有 dev 条目 → 不动
-      const kept = getKeptPublishLines(existingXml).join("\n");
+      if (!isDevPublishLine(existingXml)) continue; // 没有 dev 条目 → 不动
+      // 按 XML 节点删除：dev 与其它插件同行时不能整行删，否则会误删其它插件。
+      const kept = removeDevPublishEntries(existingXml);
       if (!publishHasPluginEntries(kept)) {
         fs.rmSync(target, { force: true });
       } else {
