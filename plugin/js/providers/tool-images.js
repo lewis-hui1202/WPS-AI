@@ -11,6 +11,10 @@
   const MAX_PER_BATCH = 3;
 
   let pending = [];
+  // 本轮实际发请求的模型（由 js/openai.js 的 runWithTools 在每轮开始时写入）。
+  // 不能只读 settings.activeChatModel：模型下拉的当前值可能还没持久化，或者
+  // 与 provider 的 defaultModel 不同，会误判成另一个模型的能力。
+  let turnModel = null;
 
   function normalizeImage(image) {
     if (!image || typeof image !== "object") return null;
@@ -83,8 +87,19 @@
     return { type: "message", role: "user", content: toResponsesContent(images) };
   }
 
-  // 当前选中的聊天模型（与 app.js getActiveChatModel 同源；工具层拿不到 app 内部闭包）。
+  // 当前选中的聊天模型：优先用本轮 runWithTools 实际发送的 model；
+  // 没有时回退到 settings（工具被 MCP 等外部入口单独调用时）。
+  function setTurnModel(model) {
+    const modelId = String(model?.modelId || "").trim();
+    turnModel = modelId ? { providerId: String(model?.providerId || ""), modelId } : null;
+  }
+
+  function clearTurnModel() {
+    turnModel = null;
+  }
+
   function activeChatModel() {
+    if (turnModel?.modelId) return Object.assign({}, turnModel);
     try {
       const reg = global.WpsAiProviderRegistry;
       if (!reg) return { providerId: "", modelId: "" };
@@ -124,6 +139,8 @@
     buildUserMessage,
     toResponsesContent,
     buildResponsesMessage,
+    setTurnModel,
+    clearTurnModel,
     activeChatModel,
     supportsImageInput
   };

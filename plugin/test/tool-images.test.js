@@ -101,3 +101,27 @@ test("能力检测：模型名未知时放行，避免误挡自建网关", () =>
   });
   assert.equal(api.supportsImageInput(), true);
 });
+
+test("本轮实际模型优先于 settings：setTurnModel 修正旧 activeChatModel 的误判", () => {
+  const api = loadModules({
+    registry: {
+      loadSettings: () => ({ activeChatModel: "custom::Sage-S2.1-Flash" }),
+      parseActiveChatModel: (v) => {
+        const s = String(v || "");
+        const i = s.indexOf("::");
+        return i >= 0 ? { providerId: s.slice(0, i), modelId: s.slice(i + 2) } : { providerId: "", modelId: s };
+      },
+      getActiveConfig: () => ({ id: "custom", defaultModel: "Sage-S2.1-Flash" })
+    },
+    capabilities: {
+      getCapabilities: (modelId) => ({ image: /deepseek-v4/.test(modelId) })
+    }
+  });
+  // settings 里还是旧模型 → 被误判为不支持图片
+  assert.equal(api.supportsImageInput(), false);
+  api.setTurnModel({ providerId: "custom", modelId: "deepseek-v4.1-flash-1017" });
+  assert.deepEqual(api.activeChatModel(), { providerId: "custom", modelId: "deepseek-v4.1-flash-1017" });
+  assert.equal(api.supportsImageInput(), true);
+  api.clearTurnModel();
+  assert.equal(api.supportsImageInput(), false);
+});
