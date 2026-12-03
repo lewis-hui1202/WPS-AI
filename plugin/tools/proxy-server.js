@@ -48,6 +48,36 @@ try { fs.mkdirSync(RENDER_DIR, { recursive: true }); } catch (e) { /* ignore */ 
 // 文档图片导出临时目录：wps_read_image 让 WPS SaveAsPicture 写到这里，代理读回 base64 后立刻删除。
 const DOC_IMAGE_DIR = path.join(RENDER_DIR, "doc-images");
 try { fs.mkdirSync(DOC_IMAGE_DIR, { recursive: true }); } catch (e) { /* ignore */ }
+// 正常路径下 /doc-image-read 读一次就删；这里兜底清理"导出成功但没走到读回"的孤儿文件
+// （页面崩溃、代理重启、读回重试失败等），避免临时目录无限增长。
+const DOC_IMAGE_MAX_AGE_MS = 10 * 60 * 1000;
+let _lastDocImageGcAt = 0;
+function gcDocImageDir(maxAgeMs = DOC_IMAGE_MAX_AGE_MS) {
+  let removed = 0;
+  try {
+    const now = Date.now();
+    for (const name of fs.readdirSync(DOC_IMAGE_DIR)) {
+      const filePath = path.join(DOC_IMAGE_DIR, name);
+      try {
+        const stat = fs.statSync(filePath);
+        if (!stat.isFile()) continue;
+        if (now - stat.mtimeMs > maxAgeMs) {
+          fs.unlinkSync(filePath);
+          removed += 1;
+        }
+      } catch (e) { /* 单个文件失败不影响其它 */ }
+    }
+  } catch (e) { /* 目录读不到就跳过 */ }
+  return removed;
+}
+function maybeGcDocImageDir() {
+  const now = Date.now();
+  if (now - _lastDocImageGcAt < 60 * 1000) return;
+  _lastDocImageGcAt = now;
+  const removed = gcDocImageDir();
+  if (removed > 0) console.log(`[proxy] doc-images 清理过期临时图片 ${removed} 个`);
+}
+try { gcDocImageDir(); } catch (e) { /* ignore */ }
 const LINGXI_HOME = path.join(os.homedir(), ".lingxi-ai");
 const DEBUG_LOG_FILE = path.join(LINGXI_HOME, "debug.log");
 try { fs.mkdirSync(LINGXI_HOME, { recursive: true }); } catch (e) { /* ignore */ }
@@ -2719,6 +2749,7 @@ const server = http.createServer(async (req, res) => {
   // /doc-image-read 读回 base64 并删除。这里只生成路径，不创建文件。
   if (pathname === "/doc-image-target" && method === "POST") {
     try {
+      maybeGcDocImageDir();
       const body = await readBody(req);
       const json = JSON.parse(body.toString("utf8") || "{}");
       const rawExt = String(json.ext || "png").toLowerCase();
