@@ -56,6 +56,14 @@
       throw new Error(`当前 provider（${provider.label}）不支持工具调用。`);
     }
     const resolvedModel = model || provider.defaultModel;
+    // 告诉图片工具本轮真正发送的模型：模型下拉的当前值可能尚未写进 settings，
+    // 用它做能力判断才不会误判成另一个模型（实测出现过把 deepseek-v4 判成 Sage-S2.1-Flash）。
+    try {
+      global.WpsAiToolImages?.setTurnModel?.({
+        providerId: config?.id || provider.id || "",
+        modelId: resolvedModel
+      });
+    } catch (e) { /* ignore */ }
     const emitStandardEvent = async (ev) => {
       if (!onEvent) return;
       const normalizer = global.WpsAiChatEvents?.normalizeEvent;
@@ -72,16 +80,20 @@
         await onEvent(event);
       }
     };
-    return provider.runWithTools({
-      model: resolvedModel,
-      messages,
-      tools: tools || [],
-      onEvent: emitStandardEvent,
-      approveTool,
-      maxIterations,
-      signal,
-      thinkingLevel
-    });
+    try {
+      return await provider.runWithTools({
+        model: resolvedModel,
+        messages,
+        tools: tools || [],
+        onEvent: emitStandardEvent,
+        approveTool,
+        maxIterations,
+        signal,
+        thinkingLevel
+      });
+    } finally {
+      try { global.WpsAiToolImages?.clearTurnModel?.(); } catch (e) { /* ignore */ }
+    }
   }
 
   function getActiveProviderInfo() {

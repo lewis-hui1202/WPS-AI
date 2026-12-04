@@ -12,6 +12,14 @@
 - 规避 Windows WPS 文字创建停靠窗格后功能区无法点击的问题：主面板改用非模态浮窗，并移除浮窗多余的顶部留白。
 - 更新文小舟 logo：WPS 功能区与插件面板使用压缩 PNG，Windows 安装器和卸载入口使用多尺寸图标。
 
+### 文档图片分析（WPS 文字）
+
+- **新增 `wps_list_images` / `wps_read_image` 两个只读工具**：前者按文档位置列出内嵌图片与浮动图片（index、尺寸、替代文本、所在段落、下一段图注、页码、是否在选区），后者按 index 读取图片并交给当前多模态模型分析。修改正文时可以据此核对配图是否与内容一致、是否过时。
+- **图片读取链路**：`InlineShape/Shape.SaveAsPicture(path)` 把图片导出到代理分配的临时文件（`~/.lingxi-ai/render/doc-images/`），代理读成 base64 后立即删除；面板侧长边超过 1400px 时重编码压缩，控制请求体大小。
+- **把工具读到的图片回灌给模型**：新增 `js/providers/tool-images.js` 本轮图片队列，OpenAI 兼容 / Anthropic / Codex / Responses 在工具批次后追加一条带 `image_url` 的 user 消息，Gemini 合并进同一个 functionResponse user 轮（保持 user/model 交替）；tool 消息仍只放文本，不改任何 provider 的协议解析。
+- 一次最多读取 3 张；当前模型不支持图像输入时直接给出可行动的错误，不发起请求；图片不会写进改动记录，也不会触发 AI 修改前的存盘拦截。
+- 暂不支持：页眉页脚 / 文本框内的图片、表格单元格内嵌图片（Excel DISPIMG）。
+
 ### 启动修复
 
 - 修复本地代理切换端口后，插件可能一直显示「插件启动中」的问题；Windows 本地调试会使用实际代理端口。

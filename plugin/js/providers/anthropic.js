@@ -359,6 +359,14 @@
             });
           }
 
+          // 工具读到的图片：并入同一个 user 轮（tool_result 块必须在前，图片块在后）
+          try {
+            const toolImages = global.WpsAiToolImages?.drain?.() || [];
+            if (toolImages.length) {
+              const msg = global.WpsAiToolImages.buildUserMessage(toolImages);
+              toolResultBlocks.push(...normalizeAnthropicContent(msg.content));
+            }
+          } catch (e) { /* ignore */ }
           conversation.push({ role: "user", content: toolResultBlocks });
 
           if (stopReason && stopReason !== "tool_use") {

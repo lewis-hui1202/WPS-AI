@@ -398,6 +398,14 @@
               output: global.WpsAiToolRegistry.serializeResult(result)
             });
           }
+
+          // 工具读到的图片：Responses API 用 input_image（data URL）
+          try {
+            const toolImages = global.WpsAiToolImages?.drain?.() || [];
+            if (toolImages.length) {
+              inputItems.push(global.WpsAiToolImages.buildResponsesMessage(toolImages));
+            }
+          } catch (e) { /* ignore */ }
         }
 
         await onEvent?.({ type: "done", text: "", aborted: true });

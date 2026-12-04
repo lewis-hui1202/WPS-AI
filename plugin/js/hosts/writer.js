@@ -2121,6 +2121,239 @@
     return { applied: true };
   }
 
+  // ===== 文档图片读取（wps_list_images / wps_read_image） =====
+  //
+  // 内嵌图片：Document.InlineShapes（wdInlineShapePicture=3 / wdInlineShapeLinkedPicture=4）
+  // 浮动图片：Document.Shapes（msoPicture=13 / msoLinkedPicture=11）
+  // 只读：不改文档；导出走 WPS 官方 JSAPI 的 SaveAsPicture(FileName)，格式由扩展名决定。
+  const INLINE_PICTURE_TYPES = [3, 4];
+  const FLOATING_PICTURE_TYPES = [11, 13];
+  const IMAGE_TEXT_MAX = 80;
+  const IMAGE_NEXT_TEXT_MAX = 120;
+
+  function clipText(value, max) {
+    const s = String(value == null ? "" : value).replace(/\s+/g, " ").trim();
+    if (!max || s.length <= max) return s;
+    return s.slice(0, max) + "…";
+  }
+
+  function readNumberProp(obj, prop) {
+    try {
+      const n = Number(obj?.[prop]);
+      return Number.isFinite(n) ? n : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function readTextProp(obj, prop) {
+    try {
+      const v = obj?.[prop];
+      if (v == null) return "";
+      return String(v).trim();
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function isPictureType(type, allowed) {
+    return type != null && allowed.indexOf(type) >= 0;
+  }
+
+  // 收集文档里所有可读取的图片（带 COM 对象引用，只在本次调用内使用）。
+  function collectRawDocumentImages(doc) {
+    const items = [];
+    let inlineCount = 0;
+    try { inlineCount = Number(doc?.InlineShapes?.Count) || 0; } catch (e) { inlineCount = 0; }
+    for (let i = 1; i <= inlineCount; i += 1) {
+      let shape = null;
+      try { shape = doc.InlineShapes.Item(i); } catch (e) { continue; }
+      if (!shape) continue;
+      const type = readNumberProp(shape, "Type");
+      if (!isPictureType(type, INLINE_PICTURE_TYPES)) continue;
+      let range = null;
+      try { range = shape.Range; } catch (e) { range = null; }
+      items.push({
+        kind: "inline",
+        ordinal: i,
+        shape,
+        range,
+        start: readNumberProp(range, "Start"),
+        end: readNumberProp(range, "End")
+      });
+    }
+
+    let floatingCount = 0;
+    try { floatingCount = Number(doc?.Shapes?.Count) || 0; } catch (e) { floatingCount = 0; }
+    for (let i = 1; i <= floatingCount; i += 1) {
+      let shape = null;
+      try { shape = doc.Shapes.Item(i); } catch (e) { continue; }
+      if (!shape) continue;
+      const type = readNumberProp(shape, "Type");
+      if (!isPictureType(type, FLOATING_PICTURE_TYPES)) continue;
+      let anchor = null;
+      try { anchor = shape.Anchor; } catch (e) { anchor = null; }
+      items.push({
+        kind: "floating",
+        ordinal: i,
+        shape,
+        range: anchor,
+        start: readNumberProp(anchor, "Start"),
+        end: readNumberProp(anchor, "End")
+      });
+    }
+
+    // 按文档位置排序；读不到位置的排最后（同位置内嵌优先）
+    items.sort((a, b) => {
+      const av = a.start == null ? Number.MAX_SAFE_INTEGER : a.start;
+      const bv = b.start == null ? Number.MAX_SAFE_INTEGER : b.start;
+      if (av !== bv) return av - bv;
+      if (a.kind !== b.kind) return a.kind === "inline" ? -1 : 1;
+      return a.ordinal - b.ordinal;
+    });
+    return items;
+  }
+
+  // 字符位置 -> 段落序号（与 wps_read_document / Document.Paragraphs 的 1 起编号一致）
+  function paragraphNumberAt(doc, start) {
+    if (start == null) return null;
+    try {
+      let end = Math.max(0, Number(start) + 1);
+      const docEnd = readNumberProp(doc?.Content, "End");
+      if (docEnd != null) end = Math.min(end, docEnd);
+      const range = doc.Range(0, end);
+      const n = Number(range?.Paragraphs?.Count);
+      return Number.isFinite(n) && n > 0 ? n : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // 图片所在段落文本 + 下一段文本（多为“图 1 …”这类图注）
+  function paragraphContext(range) {
+    const out = { paragraphIndex: null, paragraphText: "", caption: "" };
+    if (!range) return out;
+    let para = null;
+    try { para = range.Paragraphs?.Item(1); } catch (e) { para = null; }
+    if (!para) return out;
+    let text = "";
+    try { text = String(para.Range?.Text || ""); } catch (e) { text = ""; }
+    out.paragraphText = clipText(text.replace(/[\r\n\v]+$/g, ""), IMAGE_TEXT_MAX);
+    try {
+      const next = typeof para.Next === "function" ? para.Next() : para.Next;
+      const nextText = String(next?.Range?.Text || "").replace(/[\r\n\v]+$/g, "");
+      out.caption = clipText(nextText, IMAGE_NEXT_TEXT_MAX);
+    } catch (e) { /* ignore */ }
+    return out;
+  }
+
+  function describeDocumentImage(doc, item, index, selStart, selEnd) {
+    const shape = item.shape;
+    const range = item.range;
+    const ctx = paragraphContext(range);
+    let page = null;
+    try {
+      const info = range?.Information;
+      if (typeof info === "function") {
+        const n = Number(info.call(range, 3)); // wdActiveEndPageNumber
+        if (Number.isFinite(n) && n > 0) page = n;
+      }
+    } catch (e) { page = null; }
+
+    let inSelection = false;
+    if (selStart != null && selEnd != null && item.start != null && item.end != null) {
+      inSelection = item.start < selEnd && item.end > selStart;
+      // 折叠选区（光标停在图片上）也算选中
+      if (!inSelection && selStart === selEnd && item.start <= selStart && item.end >= selStart) {
+        inSelection = true;
+      }
+    }
+
+    return {
+      index,
+      kind: item.kind,
+      width: readNumberProp(shape, "Width"),
+      height: readNumberProp(shape, "Height"),
+      alt: clipText(readTextProp(shape, "AlternativeText"), 120),
+      title: clipText(readTextProp(shape, "Title"), 120),
+      paragraphIndex: paragraphNumberAt(doc, item.start),
+      paragraphText: ctx.paragraphText,
+      caption: ctx.caption,
+      page,
+      inSelection
+    };
+  }
+
+  async function listDocumentImages(options) {
+    const opts = options || {};
+    const doc = await ensureDocument();
+    const raw = collectRawDocumentImages(doc);
+    const total = raw.length;
+    const offset = Math.max(0, Math.floor(Number(opts.offset) || 0));
+    const limit = Math.floor(Number(opts.limit) || 0);
+    const windowItems = limit > 0 ? raw.slice(offset, offset + limit) : raw.slice(offset);
+
+    let selStart = null;
+    let selEnd = null;
+    try {
+      const sel = await getSelection();
+      let range = sel?.Range;
+      if (typeof range === "function") range = range();
+      selStart = readNumberProp(range, "Start");
+      selEnd = readNumberProp(range, "End");
+    } catch (e) { /* ignore */ }
+
+    const images = windowItems.map((item, i) => describeDocumentImage(doc, item, offset + i + 1, selStart, selEnd));
+    const truncated = offset + images.length < total;
+    return {
+      total,
+      offset,
+      count: images.length,
+      truncated,
+      nextOffset: truncated ? offset + images.length : null,
+      images
+    };
+  }
+
+  // 把第 index 张图片另存为 filePath（PNG/JPG 由扩展名决定），返回元数据。
+  async function exportDocumentImage(index, filePath) {
+    const target = Math.floor(Number(index));
+    if (!(target > 0)) throw new Error("index 必须是 1 起的整数。");
+    const outPath = String(filePath || "").trim();
+    if (!outPath) throw new Error("缺少导出路径。");
+    const doc = await ensureDocument();
+    const raw = collectRawDocumentImages(doc);
+    if (target > raw.length) {
+      throw new Error(`index=${target} 越界：当前文档共 ${raw.length} 张可读取的图片。先调用 wps_list_images 查看清单。`);
+    }
+    const item = raw[target - 1];
+    const shape = item.shape;
+    let saveAsPicture = null;
+    try { saveAsPicture = shape?.SaveAsPicture; } catch (e) { saveAsPicture = null; }
+    if (typeof saveAsPicture !== "function") {
+      throw new Error("当前 WPS 版本不支持导出文档图片（InlineShape/Shape.SaveAsPicture 不可用）。");
+    }
+    try {
+      saveAsPicture.call(shape, outPath);
+    } catch (e) {
+      throw new Error(`导出图片失败（${item.kind === "inline" ? "内嵌图片" : "浮动图片"}）：${e?.message || e}`);
+    }
+    const ctx = paragraphContext(item.range);
+    return {
+      index: target,
+      kind: item.kind,
+      start: item.start,
+      end: item.end,
+      width: readNumberProp(shape, "Width"),
+      height: readNumberProp(shape, "Height"),
+      alt: clipText(readTextProp(shape, "AlternativeText"), 120),
+      title: clipText(readTextProp(shape, "Title"), 120),
+      paragraphIndex: paragraphNumberAt(doc, item.start),
+      paragraphText: ctx.paragraphText,
+      caption: ctx.caption
+    };
+  }
+
   global.WpsAiHostWriter = {
     host: "wps",
     label: "WPS 文字",
@@ -2155,6 +2388,8 @@
     readDocumentText,
     sampleDocumentFormatting,
     readDocumentStructure,       // 表格 / 图片保留用：结构化读取，AI 只处理 paragraph
+    listDocumentImages,          // 文档图片清单（内嵌 + 浮动）：给 wps_list_images
+    exportDocumentImage,         // 图片另存为文件：给 wps_read_image（SaveAsPicture）
     readDocumentSections,        // 长文改写用：带 headingLevel 的段落遍历，供 splitSections 切节
     headingLevelFromStyle,       // 纯函数：段落 Style 名 -> 标题级别 1-3 / 0
     readDocumentContext,

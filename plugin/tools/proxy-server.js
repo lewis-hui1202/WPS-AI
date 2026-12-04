@@ -45,6 +45,39 @@ const { handleMcpcRequest, sharedManager: mcpcManager, sharedTokenGate: mcpcToke
 // 生成图保存目录。放到用户目录下，避免 WPS/macOS 对 /var/folders 临时目录图片 AddPicture 静默失败。
 const RENDER_DIR = path.join(os.homedir(), ".lingxi-ai", "render");
 try { fs.mkdirSync(RENDER_DIR, { recursive: true }); } catch (e) { /* ignore */ }
+// 文档图片导出临时目录：wps_read_image 让 WPS SaveAsPicture 写到这里，代理读回 base64 后立刻删除。
+const DOC_IMAGE_DIR = path.join(RENDER_DIR, "doc-images");
+try { fs.mkdirSync(DOC_IMAGE_DIR, { recursive: true }); } catch (e) { /* ignore */ }
+// 正常路径下 /doc-image-read 读一次就删；这里兜底清理"导出成功但没走到读回"的孤儿文件
+// （页面崩溃、代理重启、读回重试失败等），避免临时目录无限增长。
+const DOC_IMAGE_MAX_AGE_MS = 10 * 60 * 1000;
+let _lastDocImageGcAt = 0;
+function gcDocImageDir(maxAgeMs = DOC_IMAGE_MAX_AGE_MS) {
+  let removed = 0;
+  try {
+    const now = Date.now();
+    for (const name of fs.readdirSync(DOC_IMAGE_DIR)) {
+      const filePath = path.join(DOC_IMAGE_DIR, name);
+      try {
+        const stat = fs.statSync(filePath);
+        if (!stat.isFile()) continue;
+        if (now - stat.mtimeMs > maxAgeMs) {
+          fs.unlinkSync(filePath);
+          removed += 1;
+        }
+      } catch (e) { /* 单个文件失败不影响其它 */ }
+    }
+  } catch (e) { /* 目录读不到就跳过 */ }
+  return removed;
+}
+function maybeGcDocImageDir() {
+  const now = Date.now();
+  if (now - _lastDocImageGcAt < 60 * 1000) return;
+  _lastDocImageGcAt = now;
+  const removed = gcDocImageDir();
+  if (removed > 0) console.log(`[proxy] doc-images 清理过期临时图片 ${removed} 个`);
+}
+try { gcDocImageDir(); } catch (e) { /* ignore */ }
 const LINGXI_HOME = path.join(os.homedir(), ".lingxi-ai");
 const DEBUG_LOG_FILE = path.join(LINGXI_HOME, "debug.log");
 try { fs.mkdirSync(LINGXI_HOME, { recursive: true }); } catch (e) { /* ignore */ }
@@ -2711,6 +2744,76 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // POST /doc-image-target —— 给 wps_read_image 分配一个临时图片路径。
+  // WPS 的 InlineShape/Shape.SaveAsPicture(path) 只能写文件，写完后前端再调
+  // /doc-image-read 读回 base64 并删除。这里只生成路径，不创建文件。
+  if (pathname === "/doc-image-target" && method === "POST") {
+    try {
+      maybeGcDocImageDir();
+      const body = await readBody(req);
+      const json = JSON.parse(body.toString("utf8") || "{}");
+      const rawExt = String(json.ext || "png").toLowerCase();
+      const ext = (rawExt === "jpg" || rawExt === "jpeg") ? "jpg" : "png";
+      const filename = `doc-image-${Date.now()}-${crypto.randomBytes(6).toString("hex")}.${ext}`;
+      const target = path.join(DOC_IMAGE_DIR, filename);
+      console.log(`[proxy] /doc-image-target → ${target}`);
+      sendJson(res, 200, { ok: true, path: target });
+    } catch (error) {
+      console.error("[proxy] /doc-image-target 失败:", error.message);
+      sendJson(res, 500, { error: error.message });
+    }
+    return;
+  }
+
+  // POST /doc-image-read —— 读回 SaveAsPicture 写出的图片（base64），读完立即删除。
+  // 入参：{ path }（必须是 /doc-image-target 分配在 DOC_IMAGE_DIR 下的路径）
+  // 出参：{ ok, base64, mediaType, size }
+  if (pathname === "/doc-image-read" && method === "POST") {
+    let target = "";
+    try {
+      const body = await readBody(req);
+      const json = JSON.parse(body.toString("utf8") || "{}");
+      target = String(json.path || "");
+      if (!target) { sendJson(res, 400, { error: "path 必填" }); return; }
+      const root = fs.realpathSync(DOC_IMAGE_DIR);
+      const real = fs.realpathSync(target); // 文件不存在会抛 ENOENT
+      if (!(real === root || real.startsWith(root + path.sep))) {
+        sendJson(res, 403, { error: "path 不在允许的临时目录内" });
+        return;
+      }
+      const stat = fs.statSync(real);
+      if (!stat.isFile()) { sendJson(res, 400, { error: "路径不是文件" }); return; }
+      const MAX_SIZE = 32 * 1024 * 1024;
+      if (stat.size > MAX_SIZE) {
+        try { fs.unlinkSync(real); } catch (e) { /* ignore */ }
+        sendJson(res, 413, { error: `图片太大（${(stat.size / 1024 / 1024).toFixed(1)}MB），上限 32MB` });
+        return;
+      }
+      const buf = fs.readFileSync(real);
+      const ext = path.extname(real).toLowerCase();
+      const mediaType = (ext === ".jpg" || ext === ".jpeg") ? "image/jpeg" : "image/png";
+      try { fs.unlinkSync(real); } catch (e) { /* ignore */ }
+      console.log(`[proxy] /doc-image-read ${path.basename(real)} → ${stat.size} bytes (removed)`);
+      sendJson(res, 200, { ok: true, base64: buf.toString("base64"), mediaType, size: stat.size });
+    } catch (error) {
+      // 读失败也尽量清理临时文件（限定在 DOC_IMAGE_DIR 内）
+      try {
+        if (target) {
+          const root = fs.realpathSync(DOC_IMAGE_DIR);
+          const real = fs.realpathSync(target);
+          if (real !== root && real.startsWith(root + path.sep)) fs.unlinkSync(real);
+        }
+      } catch (e) { /* ignore */ }
+      if (error && error.code === "ENOENT") {
+        sendJson(res, 404, { error: "图片文件不存在（导出可能尚未落盘）" });
+      } else {
+        console.error("[proxy] /doc-image-read 失败:", error.message);
+        sendJson(res, 500, { error: error.message });
+      }
+    }
+    return;
+  }
+
   // POST /load-local-file —— 读取本机文件返回 base64，用于把活动 PDF 当附件喂给大模型
   // 入参：{ path: "...绝对路径..." }
   // 出参：{ ok, base64, name, size, mediaType }
@@ -3340,6 +3443,8 @@ function startProxyListenLadder(port, attemptsLeft) {
     console.log(`  POST /fetch-remote-image → 服务端代下 http(s) 图片 (绕开 CORS) 返回 dataUrl, 6h 缓存`);
     console.log("  GET  /active-pdf-path → 自动识别 WPS 当前打开的本机 PDF 路径（macOS lsof 兜底）");
     console.log(`  POST /load-local-file → 读取本机文件 base64（≤32MB，PDF/img/txt 白名单）`);
+    console.log(`  POST /doc-image-target → 分配文档图片导出临时路径（${DOC_IMAGE_DIR}/doc-image-*.png）`);
+    console.log(`  POST /doc-image-read → 读回 SaveAsPicture 导出的图片 base64（读完立即删除）`);
     console.log(`  POST /openai-file-upload → 上传 base64 到 OpenAI Files API 拿 file_id`);
     console.log(`  POST /doc-snapshot → 备份当前文档到 ${BACKUPS_ROOT}/<doc>/<ts>.<ext>`);
     console.log("  POST /doc-restore → 把备份覆盖回原路径（自动留 .pre-restore 兜底）");

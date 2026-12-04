@@ -15,6 +15,8 @@
   function IMAGE_HTML_FILE_URL() { return proxyBaseUrl() + "/image-html-file"; }
   function IMAGE_RTF_FILE_URL() { return proxyBaseUrl() + "/image-rtf-file"; }
   function CLIPBOARD_IMAGE_URL() { return proxyBaseUrl() + "/clipboard/image"; }
+  function DOC_IMAGE_TARGET_URL() { return proxyBaseUrl() + "/doc-image-target"; }
+  function DOC_IMAGE_READ_URL() { return proxyBaseUrl() + "/doc-image-read"; }
 
   const BLOCK_SCHEMA = {
     type: "array",
@@ -488,7 +490,8 @@
     description: [
       "读取 WPS 文字 文档内容。mode：text(默认，纯文本) / structured(带样式的结构化块) / outline(仅标题大纲)。",
       "按节读：paragraphRange:[起,止] 按段落序号（1 起，闭区间）；或 fromHeadingIndex/toHeadingIndex 传 wps_get_outline 返回的 index（止=下一个标题的 index 即取该节）。",
-      "大文档分页：maxChars+offset，截断时返回 truncated 与 nextOffset。"
+      "大文档分页：maxChars+offset，截断时返回 truncated 与 nextOffset。",
+      "文中 [图片N]/[表格N] 等是嵌入对象占位符；要理解图片内容时用 wps_list_images 拿 index，再调用 wps_read_image（[图片N] 的编号与 wps_list_images.index 不是同一套，以工具返回为准）。"
     ].join("\n"),
     parameters: {
       type: "object",
@@ -564,6 +567,128 @@
       const out = { mode: "text", text: page.slice, length: fullText.length, truncated: page.truncated, nextOffset: page.nextOffset };
       if (range) out.range = range;
       return out;
+    }
+  });
+
+  registry.registerTool({
+    name: "wps_list_images",
+    hosts: ["wps"],
+    description: [
+      "列出当前 WPS 文字 文档里可读取的图片（内嵌 + 浮动），返回 index（供 wps_read_image 使用）与位置、尺寸、替代文本、所在段落、下一段（多为图注）、页码、是否在选区内。",
+      "要理解图片内容、核对配图与正文是否一致、判断图片是否过时时，先调用本工具拿清单，再按 index 调 wps_read_image。",
+      "index 按文档位置排序，和 wps_read_document 里的 [图片N] 编号不是同一套。大文档用 offset/limit 分页。"
+    ].join("\n"),
+    parameters: {
+      type: "object",
+      properties: {
+        offset: { type: "integer", minimum: 0, description: "从第几张开始（0 起），默认 0" },
+        limit: { type: "integer", minimum: 1, description: "最多返回多少张，默认 30" },
+        onlyInSelection: { type: "boolean", description: "只返回当前选区内的图片" }
+      }
+    },
+    handler: async ({ offset, limit, onlyInSelection } = {}) => {
+      const hostWriter = writer();
+      if (typeof hostWriter?.listDocumentImages !== "function") {
+        throw new Error("当前宿主不支持文档图片读取。");
+      }
+      const pageLimit = limit && limit > 0 ? Math.floor(limit) : 30;
+      const result = await hostWriter.listDocumentImages({ offset: offset || 0, limit: pageLimit });
+      let images = Array.isArray(result?.images) ? result.images : [];
+      if (onlyInSelection) images = images.filter((img) => img.inSelection);
+      return {
+        total: result?.total || 0,
+        count: images.length,
+        offset: result?.offset || 0,
+        truncated: !!result?.truncated,
+        nextOffset: result?.nextOffset == null ? null : result.nextOffset,
+        images
+      };
+    }
+  });
+
+  registry.registerTool({
+    name: "wps_read_image",
+    hosts: ["wps"],
+    description: [
+      "读取文档中的图片并交给当前多模态模型分析：图片会作为下一条消息发送给模型，可直接结合图片内容继续回答或修改文档。",
+      "先用 wps_list_images 拿 index；一次最多读 3 张，只读与任务相关的图片。仅在任务确实需要理解图片内容时调用，不要为了'看看有什么图'而读图。",
+      "当前模型不支持图像输入时会直接报错（不会发起请求）；此时请改用文字描述或让用户换用支持图片的模型。"
+    ].join("\n"),
+    parameters: {
+      type: "object",
+      properties: {
+        index: { type: "integer", minimum: 1, description: "wps_list_images 返回的 index（与 indexes 二选一）" },
+        indexes: {
+          type: "array",
+          items: { type: "integer", minimum: 1 },
+          minItems: 1,
+          maxItems: 3,
+          description: "一次读取多张（与 index 二选一，合计最多 3 张）"
+        }
+      }
+    },
+    handler: async ({ index, indexes } = {}) => {
+      const imagesApi = global.WpsAiToolImages;
+      if (!imagesApi) throw new Error("图片读取模块未加载（WpsAiToolImages 缺失），请重启插件。");
+      const wanted = normalizeImageIndexes(index, indexes);
+      if (!wanted.length) throw new Error("缺少 index / indexes。请先调用 wps_list_images 获取图片清单。");
+      if (wanted.length > imagesApi.MAX_PER_BATCH) {
+        throw new Error(`一次最多读取 ${imagesApi.MAX_PER_BATCH} 张图片，当前请求了 ${wanted.length} 张。`);
+      }
+      if (imagesApi.pendingCount() + wanted.length > imagesApi.MAX_PER_BATCH) {
+        throw new Error(`本轮已读取 ${imagesApi.pendingCount()} 张图片，达到 ${imagesApi.MAX_PER_BATCH} 张上限；请基于已有图片继续，不要再读。`);
+      }
+      if (typeof imagesApi.supportsImageInput === "function" && !imagesApi.supportsImageInput()) {
+        const m = imagesApi.activeChatModel ? imagesApi.activeChatModel() : { modelId: "" };
+        throw new Error(`当前模型「${m.modelId || "未选择"}」不支持图像输入，无法分析文档图片。请换用支持图片的模型（如 Claude / GPT-4o / Gemini / Qwen-VL 等）。`);
+      }
+
+      const hostWriter = writer();
+      if (typeof hostWriter?.listDocumentImages !== "function" || typeof hostWriter?.exportDocumentImage !== "function") {
+        throw new Error("当前宿主不支持文档图片读取。");
+      }
+      const head = await hostWriter.listDocumentImages({ offset: 0, limit: 1 });
+      const total = Number(head?.total) || 0;
+      if (total === 0) throw new Error("当前文档里没有可读取的图片。");
+      const outOfRange = wanted.filter((n) => n > total);
+      if (outOfRange.length) {
+        throw new Error(`index=${outOfRange.join(", ")} 越界：当前文档共 ${total} 张可读取的图片。先调用 wps_list_images 查看清单。`);
+      }
+
+      const saved = [];
+      for (const idx of wanted) {
+        const target = await requestDocumentImageTarget();
+        const meta = await hostWriter.exportDocumentImage(idx, target.path);
+        const payload = await readDocumentImageWithRetry(target.path);
+        const dataUrl = `data:${payload.mediaType || "image/png"};base64,${payload.base64}`;
+        const prepared = await shrinkDataUrlForVision(dataUrl);
+        const queued = imagesApi.queue({
+          dataUrl: prepared,
+          label: describeDocumentImageForModel(meta),
+          meta: { index: meta.index, kind: meta.kind }
+        });
+        if (!queued) {
+          throw new Error(`本轮图片数量已达上限（${imagesApi.MAX_PER_BATCH} 张），无法再加入第 ${idx} 张。`);
+        }
+        saved.push({
+          index: meta.index,
+          kind: meta.kind,
+          width: meta.width,
+          height: meta.height,
+          alt: meta.alt,
+          title: meta.title,
+          paragraphIndex: meta.paragraphIndex,
+          paragraphText: meta.paragraphText,
+          caption: meta.caption,
+          bytes: payload.size || null
+        });
+      }
+      return {
+        count: saved.length,
+        total,
+        images: saved,
+        note: "图片已作为下一条消息发送给模型，可以直接结合图片内容继续回答。"
+      };
     }
   });
 
@@ -691,6 +816,116 @@
     const app = await doc().getApplication();
     if (!app) throw new Error("未检测到 WPS 文字 应用对象。");
     return app;
+  }
+
+  // ---- 文档图片读取（wps_list_images / wps_read_image）的辅助 ----
+
+  async function postProxyJson(url, body) {
+    const resp = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {})
+    });
+    const payload = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      const err = new Error(payload.error || `${url} ${resp.status}`);
+      err.status = resp.status;
+      throw err;
+    }
+    return payload;
+  }
+
+  function normalizeImageIndexes(index, indexes) {
+    const list = [];
+    const push = (value) => {
+      const n = Math.floor(Number(value));
+      if (Number.isFinite(n) && n > 0 && list.indexOf(n) < 0) list.push(n);
+    };
+    if (Array.isArray(indexes)) indexes.forEach(push);
+    if (index != null) push(index);
+    return list;
+  }
+
+  async function requestDocumentImageTarget() {
+    try {
+      const payload = await postProxyJson(DOC_IMAGE_TARGET_URL(), { ext: "png" });
+      if (!payload?.path) throw new Error("代理未返回临时路径");
+      return payload;
+    } catch (e) {
+      if (e.status === 404) {
+        throw new Error("代理服务器不支持文档图片导出（/doc-image-target 404）。多半是代理还是旧进程，请重启 npm run dev:wps 后再试。");
+      }
+      throw e;
+    }
+  }
+
+  // SaveAsPicture 是同步返回的，但个别版本磁盘刷新略滞后；读不到时短暂重试。
+  async function readDocumentImageWithRetry(filePath) {
+    let lastError = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const payload = await postProxyJson(DOC_IMAGE_READ_URL(), { path: filePath });
+        if (!payload?.base64) throw new Error("代理未返回图片数据");
+        return payload;
+      } catch (e) {
+        lastError = e;
+        // 403 路径不合法 / 400 参数错 / 413 太大：重试无意义
+        if (e.status === 403 || e.status === 400 || e.status === 413) break;
+        await new Promise((r) => setTimeout(r, 120));
+      }
+    }
+    throw lastError || new Error("读取导出的图片失败。");
+  }
+
+  function loadImageElement(src) {
+    return new Promise((resolve, reject) => {
+      const ImageCtor = global.Image;
+      if (typeof ImageCtor !== "function") { reject(new Error("当前环境不支持图片解码")); return; }
+      const img = new ImageCtor();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error("图片解码失败"));
+      img.src = src;
+    });
+  }
+
+  // 长边超过 1400px 或 base64 过大时重编码，控制单张图片的 token / 请求体大小。
+  // 解码/编码失败时原样返回，不阻断读图。
+  async function shrinkDataUrlForVision(dataUrl, options) {
+    const opts = options || {};
+    const maxEdge = Math.max(200, Number(opts.maxEdge) || 1400);
+    const maxBytes = Math.max(64 * 1024, Number(opts.maxBytes) || 900 * 1024);
+    try {
+      const img = await loadImageElement(dataUrl);
+      const w = Number(img.naturalWidth || img.width) || 0;
+      const h = Number(img.naturalHeight || img.height) || 0;
+      if (!w || !h) return dataUrl;
+      const longEdge = Math.max(w, h);
+      const scale = longEdge > maxEdge ? maxEdge / longEdge : 1;
+      if (scale === 1 && dataUrl.length <= maxBytes) return dataUrl;
+      const cw = Math.max(1, Math.round(w * scale));
+      const ch = Math.max(1, Math.round(h * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = cw;
+      canvas.height = ch;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return dataUrl;
+      // 透明区域铺白底：转 JPEG 时透明像素会变黑
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, cw, ch);
+      ctx.drawImage(img, 0, 0, cw, ch);
+      const out = canvas.toDataURL("image/jpeg", 0.85);
+      return out && out.length < dataUrl.length ? out : dataUrl;
+    } catch (e) {
+      return dataUrl;
+    }
+  }
+
+  function describeDocumentImageForModel(meta) {
+    const parts = [`第 ${meta.index} 张${meta.kind === "floating" ? "浮动" : "内嵌"}图片`];
+    if (meta.alt) parts.push(`替代文本：${meta.alt}`);
+    if (meta.caption) parts.push(`图注/下一段：${meta.caption}`);
+    else if (meta.paragraphText) parts.push(`所在段落：${meta.paragraphText}`);
+    return parts.join("；");
   }
 
   function collectionCount(collection) {

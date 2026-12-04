@@ -91,6 +91,7 @@
     "js/auth.js",
     "js/providers/registry.js",
     "js/providers/capabilities.js",
+    "js/providers/tool-images.js", // 工具读到的文档图片：本轮队列 + 各 provider 的消息构造
     "js/providers/models-catalog.js", // 远程能力目录（models.dev）→ 注入能力 override，摆脱名字正则硬猜
     "js/providers/sse.js",
     "js/providers/codex.js",
