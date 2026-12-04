@@ -69,6 +69,33 @@
 
   installLogConsoleHelpers();
 
+  // 日志桥的轮询闸门：这个 setInterval 跑在加载项上下文（libjsapibrowser）里，每 500ms 读一次
+  // 本次存储把页面 console 搬到加载项日志。Linux 的浮动 TaskPane 关掉后页面还活着、但不会有新
+  // 日志要打，这时每 500ms 读一次存储纯属白烧（同一类"常驻轮询"问题，见 app.js 的 isPaneVisible）。
+  // 用宿主 TaskPane.Visible 判断，但句柄只解析一次：
+  //   getCurrentTaskPane() = PluginStorage.getItem + GetTaskPane，两次跨进程调用，
+  //   每隔几秒重解析一次是白烧；句柄本身在隐藏/显示之间是稳定的。
+  //   - 还没创建窗格（Windows/macOS 的 ShowDialog 主面板也是这种）→ 保持旧行为照常轮询，
+  //     60s 后再试着解析一次（别几秒一次）；
+  //   - 读失败 → 也按"可见"处理，最差退回旧行为。
+  let _logBridgePane = null;
+  let _logBridgeRetryAt = 0;
+  function shouldPollBridgeLog() {
+    try {
+      if (!_logBridgePane) {
+        if (Date.now() < _logBridgeRetryAt) return true;
+        _logBridgePane = getCurrentTaskPane();
+        if (!_logBridgePane) { _logBridgeRetryAt = Date.now() + 60000; return true; }
+      }
+      const v = _logBridgePane.Visible;
+      return !(v === false || v === 0);
+    } catch (e) {
+      _logBridgePane = null;
+      _logBridgeRetryAt = Date.now() + 60000;
+      return true;
+    }
+  }
+
   function installConsoleBridgeListener() {
     const seen = new Set();
     let lastRaw = "";
@@ -99,6 +126,7 @@
     try {
       global.setInterval?.(() => {
         try {
+          if (!shouldPollBridgeLog()) return;
           const store = getLogStore();
           printBridge(store?.getItem?.(CONSOLE_BRIDGE_KEY));
         } catch (e) {}
@@ -113,6 +141,23 @@
   // 但用户反馈太宽，砍一半到 40%/[600,1100]（即 v9 参数集）。
   // bump 后强制 WPS 下次重建 pane 拿新宽度。
   const TASKPANE_STORAGE_KEY = "lingxi_ai_taskpane_id_v11";
+
+  // 部分 WPS 版本的 CreateTaskPane 不返回 ID（PluginStorage 里存不下来），
+  // 这时靠内存里这份引用复用同一个 pane —— 否则每次点 ribbon 又会新建一个页面，
+  // 而 Linux 上新建 CEF 页面正是把渲染进程撑爆的根源。
+  let _rememberedTaskPane = { host: "", pane: null };
+  function rememberTaskPane(app, pane) {
+    if (!pane) return;
+    try { _rememberedTaskPane = { host: detectHostByApp(app), pane }; } catch (e) {}
+  }
+  function recallTaskPane(app) {
+    const ref = _rememberedTaskPane;
+    if (!ref || !ref.pane) return null;
+    try {
+      if (ref.host && detectHostByApp(app) !== ref.host) return null;
+    } catch (e) { return null; }
+    return ref.pane;
+  }
 
   // 默认 TaskPane 宽度 —— 按当前显示器 40% 自适应：
   //   - 40% 屏幕宽
@@ -763,7 +808,8 @@
           pane.Visible = wantShow;
           // 每次"显示"时把默认宽度重新写一遍 —— dev 改 pickDefaultTaskPaneWidth 后立刻
           // 生效；生产用户手动 resize 后下次开会被重置，但开发体验优先。
-          if (wantShow) {
+          // 浮动窗格例外：Width 就是窗口宽度，重写会把用户拖出来的尺寸改掉。
+          if (wantShow && !preferFloatingTaskPane()) {
             try { applyTaskPaneWidth(pane, pickDefaultTaskPaneWidth(), "toggle-reshow"); } catch (e) {}
           }
           traceStatic("adapter.toggleTaskPane.reuse", `${existingId || ""}:${wantShow}`);
@@ -795,18 +841,23 @@
           writeStorageItem(storageHost, TASKPANE_STORAGE_KEY, String(pane.ID));
         }
         
-        // msoCTPDockPositionRight 枚举值通常是 2
-        try {
-          const enumHost = getTaskPaneEnumHost(app, taskPaneHost);
-          if (enumHost && enumHost.msoCTPDockPositionRight !== undefined) {
-             pane.DockPosition = enumHost.msoCTPDockPositionRight;
-          } else {
-             pane.DockPosition = 2; 
-          }
-        } catch (e) {}
+        if (preferFloatingTaskPane()) {
+          // Linux：浮动窗格，尺寸/位置由 applyPaneFloatingLayout 一次性设定
+          applyPaneFloatingLayout(pane);
+        } else {
+          // msoCTPDockPositionRight 枚举值通常是 2
+          try {
+            const enumHost = getTaskPaneEnumHost(app, taskPaneHost);
+            if (enumHost && enumHost.msoCTPDockPositionRight !== undefined) {
+               pane.DockPosition = enumHost.msoCTPDockPositionRight;
+            } else {
+               pane.DockPosition = 2; 
+            }
+          } catch (e) {}
 
-        // 设置一次初始宽度即可，去掉延迟覆盖等花式操作，避免干扰原生渲染
-        applyTaskPaneWidth(pane, pickDefaultTaskPaneWidth(), "creation");
+          // 设置一次初始宽度即可，去掉延迟覆盖等花式操作，避免干扰原生渲染
+          applyTaskPaneWidth(pane, pickDefaultTaskPaneWidth(), "creation");
+        }
         
         pane.Visible = true;
         traceStatic("adapter.toggleTaskPane.created", pane.ID != null ? String(pane.ID) : "no-id");
@@ -1099,14 +1150,126 @@
     return handleAddinLoad(ribbonUI);
   };
 
-  // Windows 文字部分版本的 JS 停靠窗格会挡住 Ribbon 的鼠标事件，使用浮窗绕过。
-  function preferDialogPaneForHost() {
+  // 宿主平台。只用来选"面板用哪种窗口形态"，识别不出就当未知（走 TaskPane 老路）。
+  function detectPanePlatform() {
     try {
       const nav = global.navigator || (typeof navigator !== "undefined" ? navigator : null);
       const s = String((nav && nav.userAgent) || "") + " " + String((nav && nav.platform) || "");
-      if (/Windows|Win32|Win64|WOW64/i.test(s)) return detectHostByApp(getApplicationSync()) === "wps";
-      return /Mac|Macintosh|Mac OS X|Darwin|Linux|X11|CrOS/i.test(s);
-    } catch (e) { return false; }
+      if (/Windows|Win32|Win64|WOW64/i.test(s)) return "windows";
+      if (/Mac|Macintosh|Mac OS X|Darwin/i.test(s)) return "mac";
+      if (/Linux|X11|CrOS/i.test(s)) return "linux";
+      return "";
+    } catch (e) { return ""; }
+  }
+
+  // Windows 文字部分版本的 JS 停靠窗格会挡住 Ribbon 的鼠标事件，使用浮窗绕过。
+  // macOS 的停靠窗格和文档共享 OS 键盘焦点（Cmd+V 双插），也用独立浮窗。
+  // Linux 不用 ShowDialog：见 preferFloatingTaskPane 的说明。
+  function preferDialogPaneForHost() {
+    const platform = detectPanePlatform();
+    if (platform === "windows") return detectHostByApp(getApplicationSync()) === "wps";
+    return platform === "mac";
+  }
+
+  // Linux 上主面板用「只创建一次的浮动 TaskPane」，不再每次点击都 ShowDialog。
+  //
+  // 现场（2026-12，Linux + WPS Addon）：
+  //   ShowDialog 是非模态的，每点一次 ribbon 就在同一个 CEF 渲染进程里新建一个页面；
+  //   窗口关掉后页面也不会被回收，连续点 4 次：renderer RSS 133MB → 1.1GB，
+  //   /dev/shm 里堆了两千多个 2MB 帧缓冲（宿主给 CEF 传了 --disable-gpu-compositing，
+  //   软件合成），第 4 次窗口只剩白屏。
+  //   TaskPane 是 Office 的老模型：CreateTaskPane 一次，之后只切 Visible，
+  //   页面永远只有一个 —— 开合都不再新建 CEF 页面，也不会再白屏。
+  // 默认让它浮动（4），外观和原来的浮窗一致；WPS 不支持浮动时会退化成右侧停靠，
+  // 功能不受影响。
+  const FLOATING_PANE_WIDTH = 480;
+  const FLOATING_PANE_HEIGHT = 720;
+  function preferFloatingTaskPane() {
+    return detectPanePlatform() === "linux";
+  }
+
+  // 把 pane 摆成浮动窗口（尺寸 + 屏幕居中）。只在创建时调用。
+  function applyPaneFloatingLayout(pane) {
+    if (!pane) return;
+    try { pane.DockPosition = 4; } catch (e) {}
+    try { if ("Width" in pane) pane.Width = FLOATING_PANE_WIDTH; } catch (e) {}
+    try { if ("Height" in pane) pane.Height = FLOATING_PANE_HEIGHT; } catch (e) {}
+    try {
+      const sw = (global.screen && (global.screen.availWidth || global.screen.width)) || 1920;
+      const sh = (global.screen && (global.screen.availHeight || global.screen.height)) || 1080;
+      if ("Left" in pane) pane.Left = Math.max(0, Math.round((sw - FLOATING_PANE_WIDTH) / 2));
+      if ("Top" in pane) pane.Top = Math.max(0, Math.round((sh - FLOATING_PANE_HEIGHT) / 2));
+    } catch (e) { /* 不支持 Left/Top 就忍了 */ }
+  }
+
+  // 浮动面板被别的窗口盖住后，再点 ribbon「打开文小舟」时宿主不会把它提到前面：
+  // TaskPane 只有 Visible / DockPosition / 尺寸这些属性，没有 Activate / SetFocus；
+  // 而 Visible 原本就是 true，复用逻辑什么都不做，面板自然还在后面。
+  // 这里用 WPS 唯一支持的办法：先隐藏、再按原位置/原尺寸显示一次 —— 相当于让宿主
+  // 重新 map 这个窗口，窗口管理器会把它抬到最前。
+  //
+  // 只处理 Linux 浮动窗格（DockPosition=4）。停靠窗格是主窗口的一部分，点 ribbon 时
+  // 主窗口到前它自然就在前面，不需要也不应该 hide/show。
+  // 只切 Visible，不新建 TaskPane/CEF 页面（否则会回到连续开关白屏的老问题）。
+  const PANE_RAISE_HIDE_MS = 60;
+  let _paneRaise = { timer: 0, at: 0 };
+  function raiseFloatingTaskPane(pane, tag) {
+    if (!pane || !preferFloatingTaskPane()) return false;
+    let visible = false;
+    try {
+      const v = pane.Visible;
+      visible = !(v === false || v === 0);
+    } catch (e) {
+      return false;
+    }
+    if (!visible) return false; // 隐藏状态走正常显示，不需要「先隐再显」
+    let dock = null;
+    try { dock = Number(pane.DockPosition); } catch (e) { dock = null; }
+    // WPS 不支持浮动时会退化成停靠：这种窗格跟着主窗口即可。
+    // DockPosition 读不到时按浮动处理（Linux 上窗格本来就是我们按 4 创建的）。
+    if (Number.isFinite(dock) && dock !== 4) return false;
+    const now = Date.now();
+    if (_paneRaise.timer) return true;       // 已经在隐藏/显示中
+    if (now - _paneRaise.at < 800) return true; // 快速连点只抬一次
+
+    // 记住用户自己拖出来的位置和大小；重新显示时原样恢复
+    let geo = null;
+    try {
+      geo = {
+        width: "Width" in pane ? Number(pane.Width) : null,
+        height: "Height" in pane ? Number(pane.Height) : null,
+        left: "Left" in pane ? Number(pane.Left) : null,
+        top: "Top" in pane ? Number(pane.Top) : null
+      };
+    } catch (e) { geo = null; }
+
+    try {
+      pane.Visible = false;
+    } catch (e) {
+      return false;
+    }
+    _paneRaise.at = now;
+    traceStatic("adapter.raiseFloatingPane.hide", tag || "");
+
+    _paneRaise.timer = setTimeout(() => {
+      _paneRaise.timer = 0;
+      try {
+        // 个别版本重新显示会把浮动窗格落回停靠/默认尺寸，这里恢复原来的状态
+        try { if (Number(pane.DockPosition) !== 4) pane.DockPosition = 4; } catch (e) {}
+        if (geo) {
+          try { if (Number.isFinite(geo.width) && "Width" in pane) pane.Width = geo.width; } catch (e) {}
+          try { if (Number.isFinite(geo.height) && "Height" in pane) pane.Height = geo.height; } catch (e) {}
+          try { if (Number.isFinite(geo.left) && "Left" in pane) pane.Left = geo.left; } catch (e) {}
+          try { if (Number.isFinite(geo.top) && "Top" in pane) pane.Top = geo.top; } catch (e) {}
+        }
+        pane.Visible = true;
+        traceStatic("adapter.raiseFloatingPane.show", tag || "");
+        debugLog("raiseFloatingPane", { via: tag || "", dock: 4 });
+      } catch (e) {
+        debugLog("raiseFloatingPane.failed", { via: tag || "", message: e?.message || String(e) });
+      }
+    }, PANE_RAISE_HIDE_MS);
+    return true;
   }
 
   function handleRibbonAction(control) {
@@ -1116,6 +1279,18 @@
     if (id === "openWpsAiPane") {
       // 使用浮窗规避对应宿主的停靠窗格焦点或功能区点击问题。
       if (preferDialogPaneForHost()) return openTaskPaneAsDialog();
+      // Linux：复用同一个浮动 TaskPane（CreateTaskPane 一次 + 切 Visible），
+      // 避免每次点击都新建 CEF 页面把渲染进程撑爆（详见 preferFloatingTaskPane）。
+      if (preferFloatingTaskPane()) {
+        // 打开面板不写文档，但仍保持和原来 ShowDialog 路径一致的「未保存文档」提示，
+        // 避免用户以为面板能兜住未保存改动。
+        const chk = checkActiveDocSavedForAdapter(getApplicationSync());
+        if (!chk.ok) {
+          try { alert(chk.hint); } catch (e) {}
+          return true;
+        }
+        return ensureTaskPaneVisible();
+      }
       return toggleTaskPane();
     }
 
@@ -1303,36 +1478,58 @@
     if (taskPaneHost) {
       const storageHost = app || taskPaneHost;
       const existingId = readStorageItem(storageHost, TASKPANE_STORAGE_KEY);
+      const reusePane = (pane, tag) => {
+        if (!pane) return false;
+        let raised = false;
+        try {
+          if (!pane.Visible) pane.Visible = true;
+          else raised = raiseFloatingTaskPane(pane, tag);
+          // ribbon 触发的 ensureTaskPaneVisible 也重新写默认宽度（同 toggleTaskPane 的考量）
+          // 浮动窗格例外：Width 是窗口宽度，别把用户拖出来的尺寸改掉。
+          if (!preferFloatingTaskPane()) {
+            try { applyTaskPaneWidth(pane, pickDefaultTaskPaneWidth(), "ribbon-reshow"); } catch (e) {}
+          }
+        } catch (e) {
+          return false; // pane 已经被宿主销毁，当作没有
+        }
+        traceStatic("adapter.ensureTaskPaneVisible.reuse", `${tag}:${existingId || ""}`);
+        debugLog("ensureTaskPaneVisible.reuse", {
+          existingId: existingId || "",
+          via: tag,
+          visible: pane.Visible,
+          raised
+        });
+        rememberTaskPane(app, pane);
+        return true;
+      };
       if (existingId) {
         try {
-          const pane = getTaskPaneById(taskPaneHost, existingId);
-          if (pane) {
-            if (!pane.Visible) pane.Visible = true;
-            // ribbon 触发的 ensureTaskPaneVisible 也重新写默认宽度（同 toggleTaskPane 的考量）
-            try { applyTaskPaneWidth(pane, pickDefaultTaskPaneWidth(), "ribbon-reshow"); } catch (e) {}
-            traceStatic("adapter.ensureTaskPaneVisible.reuse", existingId);
-            debugLog("ensureTaskPaneVisible.reuse", {
-              existingId,
-              visible: pane.Visible
-            });
-            return true;
-          }
+          if (reusePane(getTaskPaneById(taskPaneHost, existingId), "storage-id")) return true;
         } catch (e) {}
       }
+      // 部分版本的 CreateTaskPane 不返回 ID，storage 里存不下 —— 靠内存引用复用
+      try {
+        if (reusePane(recallTaskPane(app), "memory")) return true;
+      } catch (e) {}
       // 新建前先清扫历史 v key 下的孤儿 pane
       cleanupLegacyTaskPanes(storageHost);
       try {
         const pane = createTaskPaneViaHost(taskPaneHost, url);
+        rememberTaskPane(app, pane);
         if (pane?.ID != null) writeStorageItem(storageHost, TASKPANE_STORAGE_KEY, String(pane.ID));
-        try {
-          const enumHost = getTaskPaneEnumHost(app, taskPaneHost);
-          if (enumHost && enumHost.msoCTPDockPositionRight !== undefined) {
-             pane.DockPosition = enumHost.msoCTPDockPositionRight;
-          } else {
-             pane.DockPosition = 2; 
-          }
-        } catch (e) {}
-        applyTaskPaneWidth(pane, pickDefaultTaskPaneWidth(), "ribbon-creation");
+        if (preferFloatingTaskPane()) {
+          applyPaneFloatingLayout(pane);
+        } else {
+          try {
+            const enumHost = getTaskPaneEnumHost(app, taskPaneHost);
+            if (enumHost && enumHost.msoCTPDockPositionRight !== undefined) {
+               pane.DockPosition = enumHost.msoCTPDockPositionRight;
+            } else {
+               pane.DockPosition = 2; 
+            }
+          } catch (e) {}
+          applyTaskPaneWidth(pane, pickDefaultTaskPaneWidth(), "ribbon-creation");
+        }
         pane.Visible = true;
         traceStatic("adapter.ensureTaskPaneVisible.created", pane?.ID != null ? String(pane.ID) : "no-id");
         debugLog("ensureTaskPaneVisible.created", {

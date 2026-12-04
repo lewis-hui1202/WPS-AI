@@ -178,9 +178,17 @@
       && !input.hidden;
   }
 
-  function mountAntdApp(root, component) {
+  // 每个输入框 / 开关都是一个独立的小 Vue app。这些微 app 里的组件全部是直接
+  // h(antd.Input, ...) / h(antd.Switch, ...) 引用的，不需要 app.use(antd)——
+  // 那等于给每个输入框都完整注册一遍组件库（设置面板几十个输入框 = 几十次全量注册，
+  // 打开设置窗口要卡好几秒）。light=true 时跳过注册，只关掉告警。
+  function mountAntdApp(root, component, options) {
     const app = Vue.createApp(component);
-    app.use(antd);
+    if (options && options.light) {
+      app.config.warnHandler = () => {};
+    } else {
+      app.use(antd);
+    }
     app.mount(root);
     return app;
   }
@@ -225,7 +233,11 @@
         this.restoreNativeValue?.();
       },
       methods: {
-        updateValue(value) {
+        updateValue(value, event) {
+          // 组词期间不要写回：一旦重设 value 或触发组件重渲染，正在组词的拼音串就会被清掉
+          // （症状：拼音刚出现就消失、候选词选不了）。组词结束时 antd 会补发 input/change，
+          // 届时再同步一次即可。
+          if (event?.target?.composing) return;
           this.value = value == null ? "" : String(value);
           input.value = this.value;
           emitNativeChange(input);
@@ -248,8 +260,8 @@
           size: "small",
           class: "antd-settings-input",
           "onUpdate:value": this.updateValue,
-          onChange: (event) => this.updateValue(event?.target?.value ?? this.value),
-          onInput: (event) => this.updateValue(event?.target?.value ?? this.value)
+          onChange: (event) => this.updateValue(event?.target?.value ?? this.value, event),
+          onInput: (event) => this.updateValue(event?.target?.value ?? this.value, event)
         };
         if (canCopy && !sensitive) {
           slots.suffix = () => h("button", {
@@ -326,7 +338,7 @@
         }
         return h(InputComponent, inputProps, slots);
       }
-    });
+    }, { light: true });
   }
 
   function enhanceCheckbox(input) {
@@ -372,16 +384,36 @@
           onChange: this.updateChecked
         });
       }
-    });
+    }, { light: true });
+  }
+
+  // 面板是否处于隐藏状态。设置窗口里 10 个左右 panel（+ 子页签）默认全是 display:none，
+  // 只有当前那个可见。隐藏面板里的输入框先不增强——等用户真的切过去再增强（见
+  // enhanceSettingsControls 的调用点 switchSettingsPanel / activateSettingsSubtab）。
+  // 以前是一次性把整个设置窗口的输入框全部包成 antd 组件，其中绝大多数用户根本看不到。
+  function isInHiddenPanel(node) {
+    const panel = node.closest && node.closest(".settings-panel, .settings-subtab-panel");
+    return !!(panel && panel.classList.contains("hidden"));
   }
 
   function enhanceSettingsControls(root) {
     const settingsRoot = root || document.getElementById("settingsModal");
     if (!settingsRoot) return;
+    const t0 = (global.performance?.now?.() ?? Date.now());
+    let enhanced = 0;
     settingsRoot.querySelectorAll("input").forEach((input) => {
-      if (isEnhanceableCheckbox(input)) enhanceCheckbox(input);
-      else if (isEnhanceableTextInput(input)) enhanceTextInput(input);
+      if (isInHiddenPanel(input)) return;
+      if (isEnhanceableCheckbox(input)) { enhanceCheckbox(input); enhanced += 1; }
+      else if (isEnhanceableTextInput(input)) { enhanceTextInput(input); enhanced += 1; }
     });
+    const ms = Math.round((global.performance?.now?.() ?? Date.now()) - t0);
+    if (enhanced && ms > 30) {
+      try {
+        global.WpsAiLog?.dev?.("antd-settings", "设置面板控件增强偏慢", {
+          ms, enhanced, scope: settingsRoot.id || settingsRoot.dataset.settingsPanel || "-"
+        });
+      } catch (error) {}
+    }
   }
 
   function observeSettingsControls() {
@@ -389,15 +421,28 @@
     if (!settingsRoot || settingsRoot.dataset.antdSettingsObserved === "true") return;
     settingsRoot.dataset.antdSettingsObserved = "true";
     enhanceSettingsControls(settingsRoot);
+    // 合并同一批 DOM 变更（renderChatProvidersList 一次会插入/移除几十个节点，以前每个批次
+    // 都触发一次全窗口 querySelectorAll 扫描）。改成每帧最多扫一次，并且放到 rAF 里跑，
+    // 让设置窗口先画出来，再逐步替换控件——不再"点齿轮后白等几秒才弹窗"。
+    let scheduled = false;
+    const schedule = () => {
+      if (scheduled) return;
+      scheduled = true;
+      const run = () => {
+        scheduled = false;
+        if (!settingsRoot.isConnected) return;
+        enhanceSettingsControls(settingsRoot);
+      };
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(run);
+      else setTimeout(run, 0);
+    };
     const observer = new MutationObserver((mutations) => {
-      let shouldEnhance = false;
       for (const mutation of mutations) {
         if (mutation.type === "childList" && mutation.addedNodes.length) {
-          shouldEnhance = true;
-          break;
+          schedule();
+          return;
         }
       }
-      if (shouldEnhance) enhanceSettingsControls(settingsRoot);
     });
     observer.observe(settingsRoot, { childList: true, subtree: true });
   }
