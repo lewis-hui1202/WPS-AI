@@ -83,3 +83,21 @@ test("文档探测：app 侧 getCurrentDocKey 先读 UUID 再用路径兜底，�
   assert.match(body, /backup\?\.getCurrentDocPath\?\.\(\)/);
   assert.match(backupJs, /let _docIdCache = \{ key: "", value: null \};/, "backup.readDocId 需要按文档身份缓存");
 });
+
+test("文档切换/面板恢复可见时失效 UUID 缓存，避免同路径新文档复用旧值", () => {
+  const watcher = functionBody("startDocWatcher");
+  assert.match(watcher, /invalidateDocIdCache/, "startDocWatcher 必须能失效 UUID 缓存");
+  assert.match(
+    watcher,
+    /now !== _lastDocKey[\s\S]{0,400}?invalidateDocIdCache/,
+    "文档 key 变化（含切到无文档）后要失效缓存"
+  );
+  assert.match(
+    watcher,
+    /_docWatcherPaused[\s\S]{0,300}?invalidateDocIdCache/,
+    "面板隐藏期间文档可能被替换，恢复轮询时也要失效"
+  );
+  const refresh = functionBody("refreshPaneVisibilityProbe");
+  assert.match(refresh, /wasHidden/, "只有在隐藏后恢复时才失效，避免每次 focus 都多读一次");
+  assert.match(refresh, /invalidateDocIdCache/, "隐藏后恢复可见要失效缓存");
+});

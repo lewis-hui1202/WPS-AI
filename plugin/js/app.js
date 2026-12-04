@@ -1400,8 +1400,14 @@
   // 两次跨进程调用，而句柄在窗格隐藏/显示之间是稳定的；真失效时读 Visible 会抛错，
   // 走 catch 里的重取路径（30s 退避）。开销看 hidden-probe-stats 的 acq/acqMs。
   function refreshPaneVisibilityProbe() {
+    const wasHidden = _paneVisibleProbe.visible === false;
     _paneProbeStats.refresh += 1;
     _paneVisibleProbe = { ts: 0, visible: true, falseStreak: 0 };
+    // 面板隐藏期间可能发生过关闭/替换/重开文档；回到前台时让 UUID 缓存失效一次，
+    // 由下一次 doc watcher 轮询重新读取。只是清一个对象，不产生额外 COM 调用。
+    if (wasHidden) {
+      try { global.WpsAiBackup?.invalidateDocIdCache?.(); } catch (e) {}
+    }
   }
 
   // 面板打开时把光标放进聊天输入框（页面刚加载 / ShowDialog 弹出时）。
@@ -17667,6 +17673,7 @@
   // WPS 没有原生 doc-change 事件，只能轮询。1.5s 是体感"立即响应"的上限。
   let _docWatcherTimer = null;
   let _lastDocKey = "";
+  let _docWatcherPaused = false;
   function shouldRebindDocKeyDuringChat(prev, now) {
     if (!chatBusy || !now || now === prev) return false;
     if (now.startsWith("id:") && prev && !prev.startsWith("id:")) return true;
@@ -17687,13 +17694,20 @@
 
   function startDocWatcher(onDocChanged) {
     if (_docWatcherTimer) return;
+    // 面板/窗口重新加载时先丢掉旧缓存，避免拿到上一次会话残留的 UUID。
+    try { global.WpsAiBackup?.invalidateDocIdCache?.(); } catch (e) {}
     _lastDocKey = getCurrentDocKey();
     _cachedDocKey = _lastDocKey;
     _docWatcherTimer = setInterval(() => {
       // 组词/打字期间不碰 COM：readDocId 要连续读好几个文档属性，正好卡在组词中间就会丢拼音。
       // 跳过只是把"发现文档切换"推迟到下一个 tick（≤1.5s）；在面板里打字时本来也不会切文档。
       if (isUserTypingInPanel()) return;
-      if (!isPaneVisible()) return; // 面板隐藏时不做同步 COM 轮询
+      if (!isPaneVisible()) { _docWatcherPaused = true; return; } // 面板隐藏时不做同步 COM 轮询
+      if (_docWatcherPaused) {
+        _docWatcherPaused = false;
+        // 隐藏期间文档可能已被关闭/替换/重开。恢复轮询时先失效，避免同路径不同 UUID 命中旧值。
+        try { global.WpsAiBackup?.invalidateDocIdCache?.(); } catch (e) {}
+      }
       try {
         const t0 = (global.performance?.now?.() ?? Date.now());
         const now = getCurrentDocKey();
@@ -17705,6 +17719,9 @@
           const prev = _lastDocKey;
           _lastDocKey = now;
           _cachedDocKey = now;
+          // 文档切换（包括切到“无文档”）后清掉 UUID 缓存，重新打开同路径文件时强制重读。
+          // 只在切换时执行，不进入 1.5s 轮询的常态路径。
+          try { global.WpsAiBackup?.invalidateDocIdCache?.(); } catch (e) {}
           if (shouldRebindDocKeyDuringChat(prev, now) && rebindCurrentConversationDocKey(now, prev)) {
             return;
           }

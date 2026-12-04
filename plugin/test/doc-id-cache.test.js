@@ -121,3 +121,28 @@ test("invalidateDocIdCache 后强制重读", () => {
   assert.equal(api.readDocId(), "doc-uuid-42");
   assert.equal(state.itemCalls, 2);
 });
+
+test("同路径不同 UUID：invalidateDocIdCache 后必须读到新文档的 UUID", () => {
+  const stateA = newState({ id: "uuid-A" });
+  const stateB = newState({ id: "uuid-B" });
+  const sandbox = {
+    console,
+    crypto: { randomUUID: () => "uuid-fixed-1" }
+  };
+  sandbox.window = sandbox;
+  sandbox.Application = { ActiveDocument: makeDoc(stateA) };
+  vm.createContext(sandbox);
+  vm.runInContext(backupJs, sandbox, { filename: "backup.js" });
+  const api = sandbox.WpsAiBackup;
+
+  assert.equal(api.readDocId(), "uuid-A");
+
+  // 同一路径同一文件名，但换成了另一个文档实例（UUID-B）。
+  // 未失效前会命中旧 key，这是缓存本身的已知边界；调用方必须在文档切换时失效。
+  sandbox.Application.ActiveDocument = makeDoc(stateB);
+  assert.equal(api.readDocId(), "uuid-A");
+
+  api.invalidateDocIdCache();
+  assert.equal(api.readDocId(), "uuid-B");
+  assert.equal(stateB.itemCalls, 1);
+});
