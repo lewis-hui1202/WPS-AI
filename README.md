@@ -252,6 +252,25 @@ When reporting a bug, please include:
 
 ---
 
+## 给作者续一杯咖啡~
+
+If WenXiaoZhou helps save you time in WPS Office, feel free to scan either code below to support ongoing maintenance.
+
+<table>
+  <tr>
+    <td align="center">
+      <img src="img/donate-wechat.jpg" alt="WeChat Tip QR Code" width="180" /><br />
+      <sub>微信赞赏 (WeChat)</sub>
+    </td>
+    <td align="center">
+      <img src="img/donate-alipay.jpg" alt="Alipay QR Code" width="180" /><br />
+      <sub>支付宝 (Alipay)</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## License
 
 Released under the **[MIT License](LICENSE)** — free to use, modify, distribute, and use commercially with attribution.

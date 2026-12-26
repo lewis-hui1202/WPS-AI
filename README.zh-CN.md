@@ -252,6 +252,25 @@ node tools/build-variants.js --out "$HOME/.lingxi-ai" --port 3889
 
 ---
 
+## 给作者续一杯咖啡~
+
+如果文小舟帮你在日常写作、表格分析或制作 PPT 时省下了时间，欢迎扫码请作者喝杯咖啡支持持续维护。
+
+<table>
+  <tr>
+    <td align="center">
+      <img src="img/donate-wechat.jpg" alt="微信赞赏码" width="180" /><br />
+      <sub>微信赞赏</sub>
+    </td>
+    <td align="center">
+      <img src="img/donate-alipay.jpg" alt="支付宝收款码" width="180" /><br />
+      <sub>支付宝</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## 许可协议
 
 本项目基于 **[MIT License](LICENSE)** 开源，可自由使用、修改、分发与商用，保留版权及许可声明即可。
