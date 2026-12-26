@@ -221,12 +221,22 @@
        * 工具结果以 functionResponse part 回填到一个 role:"user" 的 content——Gemini 强制 user/model 交替，
        * 所以 functionResponse 必须放进 user 轮，不能自成一角色。
        */
-      async runWithTools({ model, messages, tools = [], maxIterations = 50, onEvent, approveTool, signal, thinkingLevel }) {
+      async runWithTools({ model, messages, tools = [], maxIterations = 50, onEvent, approveTool, signal, thinkingLevel, takeSteering }) {
+        const effectiveMaxIterations = global.WpsAiLoopGuard?.resolveMaxIterations?.(maxIterations) ?? (Number(maxIterations) === 0 ? Infinity : (Number(maxIterations) || 50));
         const { systemInstruction, contents } = toGeminiRequest(messages);
         const functionDeclarations = tools.map(toFunctionDeclaration);
+        const appendSteering = (texts) => {
+          if (!texts.length) return;
+          const parts = [{ text: texts.join("\n\n") }];
+          const last = contents[contents.length - 1];
+          if (last?.role === "user") last.parts.push(...parts);
+          else contents.push({ role: "user", parts });
+        };
 
-        for (let iter = 0; iter < maxIterations; iter += 1) {
+        for (let iter = 0; iter < effectiveMaxIterations; iter += 1) {
           if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+          const pending = takeSteering?.() || [];
+          appendSteering(pending);
           const body = { contents };
           if (systemInstruction) body.systemInstruction = systemInstruction;
           if (functionDeclarations.length > 0) body.tools = [{ functionDeclarations }];
@@ -277,6 +287,11 @@
           if (fullText) await onEvent?.({ type: "assistant_text_end", text: fullText });
 
           if (functionCalls.length === 0) {
+            const steering = iter + 1 < effectiveMaxIterations ? takeSteering?.() || [] : [];
+            if (steering.length) {
+              appendSteering(steering);
+              continue;
+            }
             await onEvent?.({ type: "done", text: fullText });
             return { content: fullText, iterations: iter + 1 };
           }
@@ -320,7 +335,8 @@
         }
 
         await onEvent?.({ type: "done", text: "", aborted: true });
-        throw new Error(`工具调用循环达到上限（${maxIterations}）。`);
+        throw (global.WpsAiLoopGuard?.limitReachedError?.(effectiveMaxIterations)
+          || Object.assign(new Error(`工具调用循环达到上限（${effectiveMaxIterations}）。`), { code: "MAX_TOOL_ITERATIONS", limit: effectiveMaxIterations }));
       }
     };
   }

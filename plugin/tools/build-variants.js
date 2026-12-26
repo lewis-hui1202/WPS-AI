@@ -104,6 +104,14 @@ function main() {
     rmrf(dst);
     copyTree(ROOT, dst);
 
+    // proxy-server.js 由 plugin-wps/tools/proxy-server.js 启动，需带上唯一的 npm 依赖 pdfjs-dist 供 /pdf-extract 使用
+    if (host === "wps") {
+      const pdfjsSrc = path.join(ROOT, "node_modules", "pdfjs-dist");
+      if (fs.existsSync(pdfjsSrc)) {
+        copyTree(pdfjsSrc, path.join(dst, "node_modules", "pdfjs-dist"));
+      }
+    }
+
     // 3) 修正变体里的 manifest.json：addonType = host
     const manifestPath = path.join(dst, "manifest.json");
     const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));

@@ -35,8 +35,10 @@
             text: ev.text || assistantDelta.text || "",
             attachments: ev.attachments || [],
             quickAction: ev.quickAction || null, // ribbon 快捷指令：回放折叠成操作盒子
+            steer: !!ev.steer, // 运行中追加的引导消息：回放带「补充」标签
             model: ev.model || assistantDelta.model || "",
             provider: ev.provider || assistantDelta.provider || "",
+            elapsedMs: Number.isFinite(ev.elapsedMs) ? ev.elapsedMs : undefined,
             elapsedMs: ev.elapsedMs,
             ts: ev.ts || Date.now()
           }));

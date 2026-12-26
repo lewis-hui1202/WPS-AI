@@ -8,8 +8,10 @@
 
   const RULES = [
     { match: /aborted|abort/, label: "已取消", tone: "muted", hint: "" },
-    { match: /余额不足|insufficient.*(credit|quota|fund|balance)|quota.*exceed|rate.*limit|429/,
-      label: "余额 / 配额不足", tone: "quota", hint: "请到 sub2api / 供应商后台充值或换一条渠道。" },
+    // 额度类（余额不足 / 欠费 / Insufficient Balance）已交给 api-error.js 的 classifyQuota，
+    // 那里按平台给出充值入口。这里只留「请求太频繁」——等一会就好，不该推充值。
+    { match: /rate.?limit|too many requests|\b429\b|请求过于频繁|请求频率|限流|throttl/,
+      label: "请求过于频繁", tone: "quota", hint: "触发了接口的每分钟次数上限，稍等约 1 分钟再试。" },
     { match: /敏感|违规|content.?policy|safety|blocked.*policy|不符合.*规范|refus/,
       label: "内容策略拦截", tone: "policy", hint: "提示词或参考图触发了安全审核，改写具象描述再试。" },
     { match: /cloudflare|cf-ray|challenge|1015|1020|1010/,
@@ -25,6 +27,9 @@
   ];
 
   function classify(raw) {
+    // 额度类优先走 api-error.js：它能按平台给出充值入口，并且不会把「没额度」误判成限流。
+    const quota = global.WpsAiApiError?.classifyQuota?.(raw);
+    if (quota) return quota;
     const msg = String(raw || "").toLowerCase();
     for (const rule of RULES) {
       if (rule.match.test(msg)) {

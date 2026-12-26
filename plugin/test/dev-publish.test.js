@@ -6,6 +6,7 @@ const path = require("node:path");
 
 const {
   buildDevPublishXml,
+  buildWindowsDebugPublishXml,
   getMacAuthAddinPaths,
   getMacPublishPaths,
   getWindowsPublishPath,
@@ -189,6 +190,22 @@ test("macOS dev 退出清理 PRESERVES 安装版 lingxi-ai-{host}，只删 dev �
   }
   // 只有 dev 条目（lingxi-ai-dev-*）被删
   assert.doesNotMatch(xml, /lingxi-ai-dev-abc123/);
+});
+
+test("Windows dev 启动写 publish 保留安装版入口，只替换 dev 条目", () => {
+  const existingXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<jsplugins>
+  <jspluginonline name="other-addon" type="wps" url="http://127.0.0.1:3999/" enable="enable" install="null"/>
+  <jspluginonline name="lingxi-ai-wps" type="wps" url="http://127.0.0.1:3889/wps/" enable="enable" install="null"/>
+  <jspluginonline name="lingxi-ai-et" type="et" url="http://127.0.0.1:3889/et/" enable="enable" install="null"/>
+  <jspluginonline name="lingxi-ai-dev" type="wps" url="http://127.0.0.1:3891/" debug="" enable="enable_dev" install="null"/>
+</jsplugins>`;
+  const xml = buildWindowsDebugPublishXml(existingXml, { addonType: "wps", name: "lingxi-ai-dev", port: 3893 });
+  assert.match(xml, /name="other-addon"/);
+  assert.match(xml, /name="lingxi-ai-wps"/);
+  assert.match(xml, /name="lingxi-ai-et"/);
+  assert.match(xml, /127\.0\.0\.1:3893\//);
+  assert.doesNotMatch(xml, /127\.0\.0\.1:3891\//);
 });
 
 test("Windows publish path lives under %APPDATA%\\kingsoft\\wps\\jsaddons", () => {

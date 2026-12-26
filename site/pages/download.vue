@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { RELEASE_PAGE, REPO_URL } from '~/utils/release'
+import { trackEvent } from '~/utils/analytics'
 
 const { siteVersion, downloadInfo, loadManifest } = useReleaseManifest()
 // 让 SSR 等 manifest 加载完，首屏 HTML 就带最新的 url / filename / size。
@@ -8,6 +9,7 @@ await loadManifest().catch(() => {})
 
 const { t } = useI18n()
 const { messageList } = useI18nMessages()
+const localePath = useLocalePath()
 
 useSeoMeta({
   title: () => t('download.head_title'),
@@ -23,6 +25,16 @@ useSeoMeta({
 const { platform: detected } = usePlatform()
 const mapPlatform = (p: string) => (p === 'mac' ? 'macos' : p === 'linux' ? 'linux' : 'windows')
 const platform = ref(mapPlatform(detected.value))
+const userPickedPlatform = ref(false)
+const selectPlatform = (p: string) => {
+  userPickedPlatform.value = true
+  platform.value = p
+}
+watch(detected, (val) => {
+  if (!userPickedPlatform.value && val !== 'unknown') {
+    platform.value = mapPlatform(val)
+  }
+})
 const linuxArch = ref('x86_64')
 
 // 全部 url / filename / size 走 manifest.downloads；composable 会自动选 manifest 还是 fallback。
@@ -57,23 +69,23 @@ const linuxFormats = computed(() => {
 
 <template>
   <div class="page-download">
-    <section class="hero hero-download">
-      <div class="container hero-inner" style="grid-template-columns: 1fr; text-align: center;">
-        <div class="hero-text" style="max-width: 800px; margin: 0 auto;">
-          <div class="badge">
-            <Icon name="download" :size="14" /> {{ $t('download.badge_download', { version: siteVersion }) }}
-          </div>
-          <h1>{{ $t('download.h1') }}</h1>
-          <p class="lead">{{ $t('download.lead') }}</p>
+    <section class="sub-hero sub-hero-center">
+      <div class="container">
+        <h1>{{ $t('download.h1') }}</h1>
+        <p class="lead">{{ $t('download.lead') }}</p>
+      </div>
+    </section>
 
-          <div class="platform-tabs" style="justify-content: center; margin-top: 32px;">
-            <button class="tab" :class="{ active: platform === 'windows' }" @click="platform = 'windows'">
+    <section class="download-stage">
+      <div class="container" style="text-align: center;">
+          <div class="platform-tabs">
+            <button class="tab" :class="{ active: platform === 'windows' }" @click="selectPlatform('windows')">
               <Icon name="windows" :size="16" /> Windows
             </button>
-            <button class="tab" :class="{ active: platform === 'macos' }" @click="platform = 'macos'">
+            <button class="tab" :class="{ active: platform === 'macos' }" @click="selectPlatform('macos')">
               <Icon name="apple" :size="16" /> macOS
             </button>
-            <button class="tab" :class="{ active: platform === 'linux' }" @click="platform = 'linux'">
+            <button class="tab" :class="{ active: platform === 'linux' }" @click="selectPlatform('linux')">
               <Icon name="linux" :size="16" /> Linux
             </button>
           </div>
@@ -85,7 +97,12 @@ const linuxFormats = computed(() => {
                 <div class="cta-filename">{{ winSetupFile }}</div>
                 <div class="cta-meta">x86_64 · {{ $t('download.cta_size_note') }}</div>
               </div>
-              <a v-if="winInfo.available && winDownloadUrl" :href="winDownloadUrl" class="btn-primary">
+              <a
+                v-if="winInfo.available && winDownloadUrl"
+                :href="winDownloadUrl"
+                class="btn-primary"
+                @click="trackEvent('download_click', { platform: 'windows', arch: 'x86_64', version: siteVersion })"
+              >
                 <Icon name="download" :size="18" /> {{ $t('download.btn_download') }}
               </a>
               <span v-else class="btn-primary" style="opacity:.5;pointer-events:none;cursor:default;">
@@ -99,7 +116,12 @@ const linuxFormats = computed(() => {
                 <div class="cta-filename">{{ macPkgFile }}</div>
                 <div class="cta-meta">Universal (Intel + Apple Silicon) · {{ $t('download.cta_size_note') }}</div>
               </div>
-              <a v-if="macInfo.available && macDownloadUrl" :href="macDownloadUrl" class="btn-primary">
+              <a
+                v-if="macInfo.available && macDownloadUrl"
+                :href="macDownloadUrl"
+                class="btn-primary"
+                @click="trackEvent('download_click', { platform: 'macos', arch: 'universal', version: siteVersion })"
+              >
                 <Icon name="download" :size="18" /> {{ $t('download.btn_download') }}
               </a>
               <span v-else class="btn-primary" style="opacity:.5;pointer-events:none;cursor:default;">
@@ -127,8 +149,13 @@ const linuxFormats = computed(() => {
               <div class="linux-grid">
                 <div v-for="f in linuxFormats" :key="f.fmt" class="linux-card">
                   <div class="variant-format">.{{ f.fmt }}</div>
-                  <div class="variant-cmd">sudo {{ f.fmt === 'deb' ? 'apt' : 'dnf' }} install ./lingxi-ai...</div>
-                  <a v-if="f.available && f.url" :href="f.url" class="btn-secondary">
+                  <div class="variant-cmd">sudo {{ f.fmt === 'deb' ? 'apt' : 'dnf' }} install ./{{ f.filename }}</div>
+                  <a
+                    v-if="f.available && f.url"
+                    :href="f.url"
+                    class="btn-secondary"
+                    @click="trackEvent('download_click', { platform: 'linux', format: f.fmt, arch: linuxArch, version: siteVersion })"
+                  >
                     <Icon name="download" :size="15" /> {{ $t('download.btn_download') }}
                   </a>
                   <span v-else class="btn-secondary" style="opacity:.5;pointer-events:none;cursor:default;">
@@ -139,13 +166,17 @@ const linuxFormats = computed(() => {
 
               <div class="linux-foot">
                 {{ $t('download.linux_foot_1') }}
-                <a v-if="linuxTarInfo.available && linuxTarUrl" :href="linuxTarUrl" style="color: var(--wps-blue);">{{ linuxTarFile }}</a>
+                <a
+                  v-if="linuxTarInfo.available && linuxTarUrl"
+                  :href="linuxTarUrl"
+                  style="color: var(--wps-blue);"
+                  @click="trackEvent('download_click', { platform: 'linux', format: 'tar.gz', arch: linuxArch, version: siteVersion })"
+                >{{ linuxTarFile }}</a>
                 <span v-else class="muted">{{ linuxTarFile }}（{{ $t('download.btn_disabled') }}）</span><br />
                 <span class="muted">{{ $t('download.linux_foot_2') }} <a :href="RELEASE_PAGE" target="_blank" rel="noopener">GitHub Releases</a></span>
               </div>
             </div>
           </div>
-        </div>
       </div>
     </section>
 
@@ -164,7 +195,7 @@ const linuxFormats = computed(() => {
             <li v-for="(step, idx) in linuxSteps" :key="idx"><span class="step-num">{{ idx + 1 }}</span> {{ step }}</li>
           </ol>
           <div style="margin-top: 24px;">
-            <NuxtLink to="/docs" class="link-more">{{ $t('download.more_docs') }} <Icon name="arrow-right" :size="14" /></NuxtLink>
+            <NuxtLink :to="localePath('/docs')" class="link-more">{{ $t('download.more_docs') }} <Icon name="arrow-right" :size="14" /></NuxtLink>
           </div>
         </div>
 

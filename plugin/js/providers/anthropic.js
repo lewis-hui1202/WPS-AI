@@ -197,7 +197,8 @@
        *      content_block_delta 给 text_delta（文字）或 input_json_delta（工具参数 JSON 片段），
        *      message_delta 给 stop_reason。
        */
-      async runWithTools({ model, messages, tools = [], maxIterations = 50, onEvent, approveTool, maxTokens = 4096, signal, thinkingLevel }) {
+      async runWithTools({ model, messages, tools = [], maxIterations = 50, onEvent, approveTool, maxTokens = 4096, signal, thinkingLevel, takeSteering }) {
+        const effectiveMaxIterations = global.WpsAiLoopGuard?.resolveMaxIterations?.(maxIterations) ?? (Number(maxIterations) === 0 ? Infinity : (Number(maxIterations) || 50));
         const url = `${base()}/messages`;
         const { system, conversation: initial } = splitMessages(messages);
 
@@ -214,8 +215,9 @@
           effectiveMaxTokens = Math.max(maxTokens, thinkingParams.thinking.budget_tokens + 2048);
         }
 
-        for (let iter = 0; iter < maxIterations; iter += 1) {
+        for (let iter = 0; iter < effectiveMaxIterations; iter += 1) {
           if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+          for (const text of takeSteering?.() || []) conversation.push({ role: "user", content: text });
           const body = {
             model,
             system: system || undefined,
@@ -330,6 +332,11 @@
 
           const toolUses = contentBlocks.filter((b) => b.type === "tool_use");
           if (toolUses.length === 0) {
+            const steering = iter + 1 < effectiveMaxIterations ? takeSteering?.() || [] : [];
+            if (steering.length) {
+              for (const text of steering) conversation.push({ role: "user", content: text });
+              continue;
+            }
             await onEvent?.({ type: "done", text: fullText });
             return { content: fullText, iterations: iter + 1 };
           }
@@ -376,7 +383,8 @@
         }
 
         await onEvent?.({ type: "done", text: "", aborted: true });
-        throw new Error(`工具调用循环达到上限（${maxIterations}）。`);
+        throw (global.WpsAiLoopGuard?.limitReachedError?.(effectiveMaxIterations)
+          || Object.assign(new Error(`工具调用循环达到上限（${effectiveMaxIterations}）。`), { code: "MAX_TOOL_ITERATIONS", limit: effectiveMaxIterations }));
       }
     };
   }

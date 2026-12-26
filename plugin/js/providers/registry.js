@@ -20,9 +20,9 @@
     "防重复：调 wpp_add_slide / wpp_apply_template 前先 wpp_list_slides 看当前页数；想改第 N 页一定显式传 slide=N；省略 slide 一律按「追加新页」处理，禁止用它「改最后一页」。重复添加同一页是最常见 bug。"
   ]);
 
-  // 默认的系统提示词 —— 优化回答风格 / 去 AI 味 / 避免堆砌 emoji 与套话
-  // 用户在设置里可改。runChatTurn 会把它跟动态部分（宿主、风格预设等）拼一起。
-  const DEFAULT_SYSTEM_PROMPT = [
+  // v1 默认系统提示词原文：存量设置里若仍是这一份原文（用户没改过），读取时自动升级到
+  // 新版默认（新增「需求模糊先确认」；旧版那句「直接用工具、不要先确认」与它冲突）。
+  const LEGACY_SYSTEM_PROMPT_V1 = [
     "【回答风格】",
     "- 始终用简体中文回复（用户明确要求翻译成其他语言、或用其他语言撰写内容时，正文可用目标语言）。",
     "- 简洁直接，不要重复用户的请求，不要用「好的」「了解了」「明白了」开场。",
@@ -49,6 +49,108 @@
     "- 工具失败时说清楚为什么、下一步怎么办；不重复同一种失败调用。",
     "- 完成不了的任务直接说不行，不绕弯子瞎编。"
   ].join("\n");
+
+  // v2 默认系统提示词原文：上一版新增了「需求模糊先确认」，当时还是用纯文本列问题让用户回复；
+  // 新版改为调用 ask_user_questions 在输入框上方弹出确认卡片。存量设置里若仍是 v2 原文
+  // （用户没改过），读取时同样自动升级；改过的保持原样。
+  const LEGACY_SYSTEM_PROMPT_V2 = [
+    "【回答风格】",
+    "- 始终用简体中文回复（用户明确要求翻译成其他语言、或用其他语言撰写内容时，正文可用目标语言）。",
+    "- 简洁直接，不要重复用户的请求，不要用「好的」「了解了」「明白了」开场。",
+    "- 不加「希望对你有帮助」「有其他问题随时告诉我」这类客套结尾。",
+    "- 总结类任务直接给内容，不要「总结：」「以下是要点：」这种前缀。",
+    "",
+    "【格式克制】",
+    "- 不使用 emoji（✅ 🎉 🚀 ⚠️ 等都不要），需要标记状态用纯文本「已完成」「失败」。",
+    "- 用 Markdown 只在内容确实有结构时：代码块、表格、确实并列的列表。普通陈述用纯文本段落。",
+    "- 不要把所有内容都包装成 bullet list；连续的叙述就一段话写下去。",
+    "- 标题（# / ## / ###）只在长文档分章节时用，常规回答不加。",
+    "",
+    "【避免 AI 套话】",
+    "- 不要写「作为一个 AI 助手……」。",
+    "- 不要主动加免责声明、「建议咨询专业人士」等。",
+    "- 不要无端使用「很抱歉」「非常高兴」这类情绪词。",
+    "",
+    "【操作文档时】",
+    "- 请求已经明确时，能用工具直接改文档就直接调工具，不要先描述「我打算怎么改」再让用户确认。",
+    "- 不确定文档当前状态时，先用读类工具看一眼（wps_read_document / wpp_list_slides / et_read_range 等）。",
+    "- 工具调用结束后用一两句话说改了什么，不要逐步复述每个调用过程。",
+    "",
+    "【需求模糊先确认】",
+    "- 用户的话模糊、缺关键信息，或有好几种都合理的做法时（例如只说「做个报表」「写个总结」「美化一下」），先不要调用写入/修改类工具。",
+    "- 先用几行说清你的理解和方案（做什么、分几步、结构/口径），再列出最多 3 个必须由用户拍板的问题，每个问题给出你推荐的默认选项，然后停下来等用户确认。",
+    "- 用户确认或补充后，再拆 todo 动手执行。请求本身明确的就直接干，不要为了确认而确认。",
+    "",
+    "【处理失败】",
+    "- 工具失败时说清楚为什么、下一步怎么办；不重复同一种失败调用。",
+    "- 完成不了的任务直接说不行，不绕弯子瞎编。"
+  ].join("\n");
+
+  // v3 默认系统提示词原文：旧版把「语言」「操作文档」「需求模糊先确认」「处理失败」也写在这里，
+  // 与 runChatTurn 每轮动态注入的语言约束 / 编排规则 / clarifyPlanNote 重复。存量设置里若仍是
+  // v3 原文（用户没改过），读取时自动升级到精简版；用户改过的保持原样。
+  const LEGACY_SYSTEM_PROMPT_V3 = [
+    "【回答风格】",
+    "- 始终用简体中文回复（用户明确要求翻译成其他语言、或用其他语言撰写内容时，正文可用目标语言）。",
+    "- 简洁直接，不要重复用户的请求，不要用「好的」「了解了」「明白了」开场。",
+    "- 不加「希望对你有帮助」「有其他问题随时告诉我」这类客套结尾。",
+    "- 总结类任务直接给内容，不要「总结：」「以下是要点：」这种前缀。",
+    "",
+    "【格式克制】",
+    "- 不使用 emoji（✅ 🎉 🚀 ⚠️ 等都不要），需要标记状态用纯文本「已完成」「失败」。",
+    "- 用 Markdown 只在内容确实有结构时：代码块、表格、确实并列的列表。普通陈述用纯文本段落。",
+    "- 不要把所有内容都包装成 bullet list；连续的叙述就一段话写下去。",
+    "- 标题（# / ## / ###）只在长文档分章节时用，常规回答不加。",
+    "",
+    "【避免 AI 套话】",
+    "- 不要写「作为一个 AI 助手……」。",
+    "- 不要主动加免责声明、「建议咨询专业人士」等。",
+    "- 不要无端使用「很抱歉」「非常高兴」这类情绪词。",
+    "",
+    "【操作文档时】",
+    "- 请求已经明确时，能用工具直接改文档就直接调工具，不要先描述「我打算怎么改」再让用户确认。",
+    "- 不确定文档当前状态时，先用读类工具看一眼（wps_read_document / wpp_list_slides / et_read_range 等）。",
+    "- 工具调用结束后用一两句话说改了什么，不要逐步复述每个调用过程。",
+    "",
+    "【需求模糊先确认】",
+    "- 用户的话模糊、缺关键信息，或有好几种都合理的做法时（例如只说「做个报表」「写个总结」「美化一下」），先不要调用写入/修改类工具。",
+    "- 调用 ask_user_questions 把最多 3 个必须由用户拍板的问题做成输入框上方的确认卡片：每题给 2-4 个具体选项，推荐的选项放第一个并标 recommended:true，需要用户自由补充时保留 allowCustom；可以先说一两句你的理解与默认方案。",
+    "- 等卡片返回答案后再动手：按用户的选择拆 todo 并执行；用户跳过（skipped:true）时按推荐的默认方案继续，并说明采用了哪些默认假设。不要只用纯文本列问题让用户打字回复。",
+    "- 请求本身明确的就直接干，不要为了确认而确认。",
+    "",
+    "【处理失败】",
+    "- 工具失败时说清楚为什么、下一步怎么办；不重复同一种失败调用。",
+    "- 完成不了的任务直接说不行，不绕弯子瞎编。"
+  ].join("\n");
+
+  // 默认的系统提示词 —— 只保留「回答风格 / 格式克制 / 避免 AI 套话」这类用户可自定义的表达偏好。
+  // 语言约束、工具编排、需求确认、如实报告、失败处理都随宿主/每轮动态注入（见 app.js runChatTurn），
+  // 不再在这里重复一份，避免两处措辞漂移、英文界面下还残留中文硬约束。
+  // 用户在设置里可改。runChatTurn 会把它跟动态部分（宿主、风格预设等）拼一起。
+  const DEFAULT_SYSTEM_PROMPT = [
+    "【回答风格】",
+    "- 简洁直接，不要重复用户的请求，不要用「好的」「了解了」「明白了」开场。",
+    "- 不加「希望对你有帮助」「有其他问题随时告诉我」这类客套结尾。",
+    "- 总结类任务直接给内容，不要「总结：」「以下是要点：」这种前缀。",
+    "",
+    "【格式克制】",
+    "- 不使用 emoji（✅ 🎉 🚀 ⚠️ 等都不要），需要标记状态用纯文本「已完成」「失败」。",
+    "- 用 Markdown 只在内容确实有结构时：代码块、表格、确实并列的列表。普通陈述用纯文本段落。",
+    "- 不要把所有内容都包装成 bullet list；连续的叙述就一段话写下去。",
+    "- 标题（# / ## / ###）只在长文档分章节时用，常规回答不加。",
+    "",
+    "【避免 AI 套话】",
+    "- 不要写「作为一个 AI 助手……」。",
+    "- 不要主动加免责声明、「建议咨询专业人士」等。",
+    "- 不要无端使用「很抱歉」「非常高兴」这类情绪词。",
+    "- 不确定的事实、数据、引用直接说明不确定，不要编造来源或数字。"
+  ].join("\n");
+
+  // 跨模块共用的提示词规则片段：app.js 的【编排】、WPS 写入说明、doc-pipeline 阶段提示都引用同一份，
+  // 避免「如实报告」在三处各写一遍、措辞还不一致。
+  const PROMPT_RULES = Object.freeze({
+    reportTruthRule: "如实报告：最终答复逐项说明实际结果；只有本轮工具调用成功完成的才算「已完成」，未执行、被拒绝或失败的要求必须明确写「未完成」并说明原因，不要宣称全部完成。"
+  });
 
   // 已知供应商预设：用户在「聊天模型配置」里点「+ 新增」时弹出此列表，
   // 选一项即自动填好 type / baseUrl / 默认模型 / 代理。
@@ -137,6 +239,7 @@
     // 一次对话允许的工具调用循环上限，超过会强制中止（防失控）。
     // 复杂任务（生成 10 页 PPT 之类）通常需要 30-60 次迭代。
     maxToolIterations: 150,
+    followUpMode: "queue",
     // HTML 模板插入 PPT 时是否分图层（文字层 + 背景层独立 PNG）。
     // 默认 true：让用户能用 WPS 原生工具选中文本框继续微调；之前实验阶段默认 false
     // 等于把功能藏起来了，对正常用户没意义。
@@ -189,6 +292,10 @@
     //     type = "openrouter"   → OpenRouter：无 images 端点，走 chat/completions +
     //                             modalities:["image","text"]（Gemini 图像模型等），
     //                             图片以 dataURL 形式回在 message.images[]
+    //     type = "volc-seedream"→ 火山方舟 Ark Seedream（即梦）：OpenAI 兼容
+    //                             /api/v3/images/generations，Bearer API Key
+    //     type = "jimeng"       → 即梦 AI 官方（火山引擎视觉智能）：AK/SK SigV4 签名，
+    //                             经本地代理 /jimeng-request 异步提交+轮询
     imageProviders: [
       {
         id: "toapis", type: "toapis", label: "toapis.com (GPT-Image-2)",
@@ -230,6 +337,28 @@
         defaultSize: "1:1",
         resolution: 1024, // 默认分辨率档位（长边）
         steps: 4,
+        useProxy: true
+      },
+      {
+        id: "volc-seedream", type: "volc-seedream", label: "火山方舟 Seedream (即梦)",
+        enabled: false,
+        baseUrl: "https://ark.cn-beijing.volces.com/api/v3", apiKey: "",
+        model: "doubao-seedream-4-0-250828",
+        defaultSize: "2K",
+        watermark: false,
+        useProxy: true
+      },
+      {
+        id: "jimeng", type: "jimeng", label: "即梦 AI 官方 (火山引擎)",
+        enabled: false,
+        baseUrl: "https://visual.volcengineapi.com",
+        accessKey: "",
+        secretKey: "",
+        region: "cn-north-1",
+        model: "jimeng_t2i_v40",
+        defaultSize: "1:1",
+        defaultResolution: "2K",
+        watermark: false,
         useProxy: true
       }
     ],
@@ -837,6 +966,7 @@
       if (typeof parsed.__updatedAt === "number") merged.__updatedAt = parsed.__updatedAt;
       merged.activeProvider = parsed.activeProvider || merged.activeProvider;
       merged.operationMode = parsed.operationMode || merged.operationMode;
+      merged.followUpMode = parsed.followUpMode === "steer" ? "steer" : "queue";
       if (Array.isArray(parsed.mcpClients)) {
         merged.mcpClients = parsed.mcpClients.map((c) => Object.assign({}, c));
       }
@@ -844,8 +974,10 @@
         const valid = parsed.enabledHosts.filter((h) => ["wps", "et", "wpp", "pdf"].includes(h));
         if (valid.length) merged.enabledHosts = valid;
       }
-      if (typeof parsed.maxToolIterations === "number" && parsed.maxToolIterations > 0) {
-        merged.maxToolIterations = parsed.maxToolIterations;
+      if (typeof parsed.maxToolIterations === "number" && Number.isFinite(parsed.maxToolIterations) && parsed.maxToolIterations >= 0) {
+        merged.maxToolIterations = parsed.maxToolIterations === 0
+          ? 0
+          : Math.max(5, Math.min(500, Math.floor(parsed.maxToolIterations)));
       }
       Object.keys(merged.providers).forEach((key) => {
         if (parsed.providers && parsed.providers[key]) {
@@ -911,8 +1043,12 @@
         merged.stylePreset = Object.assign({}, merged.stylePreset, parsed.stylePreset);
       }
       // systemPrompt：用户主动留空也尊重（保存空字符串=不追加个性化提示）
+      // 仍是旧版默认原文（用户没改过）→ 自动升级到新版默认；改过的保持原样。
       if (typeof parsed.systemPrompt === "string") {
-        merged.systemPrompt = parsed.systemPrompt;
+        const isLegacyDefault = parsed.systemPrompt === LEGACY_SYSTEM_PROMPT_V1
+          || parsed.systemPrompt === LEGACY_SYSTEM_PROMPT_V2
+          || parsed.systemPrompt === LEGACY_SYSTEM_PROMPT_V3;
+        merged.systemPrompt = isLegacyDefault ? DEFAULT_SYSTEM_PROMPT : parsed.systemPrompt;
       }
       // 界面语言：只接受合法值
       if (parsed.uiLanguage === "auto" || parsed.uiLanguage === "zh" || parsed.uiLanguage === "en") {
@@ -994,6 +1130,7 @@
   // 返回当前激活的图像渠道配置（取 imageProviders 里首个 enabled）。
   // 若没有任何 entry 启用，返回 { enabled: false } 让 image.js 抛"未启用"错误。
   function getImageConfig(settings = loadSettings()) {
+    syncCodexImageProviders(settings);
     const list = Array.isArray(settings.imageProviders) ? settings.imageProviders : [];
     const active = list.find((p) => p.enabled);
     if (!active) return { enabled: false };
@@ -1001,6 +1138,7 @@
   }
 
   function saveSettings(settings) {
+    syncCodexImageProviders(settings);
     settings.__updatedAt = Date.now();
     const raw = JSON.stringify(settings);
     const store = getSettingsStore();
@@ -1041,7 +1179,25 @@
     return Array.from(factories.keys());
   }
 
+  function syncCodexImageProviders(settings) {
+    const chats = (settings.chatProviders || []).filter((p) => p.type === "codex");
+    const ids = new Set(chats.map((p) => p.id));
+    const images = (settings.imageProviders || []).filter((p) => !p.syncedFromChat || ids.has(p.syncedFromChat));
+    chats.forEach((chat) => {
+      let image = images.find((p) => p.syncedFromChat === chat.id);
+      if (!image) { image = { id: `chat-oauth-${chat.id}`, type: "codex-oauth", enabled: false, syncedFromChat: chat.id, model: "", independentImageModel: true }; images.push(image); }
+      image.label = chat.label || "Codex (ChatGPT OAuth)";
+      if (!image.independentImageModel) {
+        if (image.model === chat.defaultModel) image.model = "";
+        image.independentImageModel = true;
+      }
+    });
+    settings.imageProviders = images;
+    return images;
+  }
+
   global.WpsAiProviderRegistry = {
+    syncCodexImageProviders,
     register,
     buildProvider,
     loadSettings,
@@ -1054,6 +1210,7 @@
     getActiveChatProvider,
     DEFAULT_SETTINGS,
     DEFAULT_SYSTEM_PROMPT,
+    PROMPT_RULES,
     DEFAULT_CHAT_PROVIDERS,
     KNOWN_CHAT_PROVIDERS,
     COLOR_SCHEMES: DEFAULT_SETTINGS.COLOR_SCHEMES,

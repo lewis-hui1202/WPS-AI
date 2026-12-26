@@ -10,8 +10,9 @@
     Heading4: -5,
     Heading5: -6,
     Heading6: -7,
-    ListBullet: -19,
-    ListNumber: -29,
+    // 修 B26：wdStyleListBullet = -49、wdStyleListNumber = -50（-19/-29 不是列表样式）
+    ListBullet: -49,
+    ListNumber: -50,
     Code: -1, // 代码块仍用 Normal，但切等宽字体
     Quote: -1
   };

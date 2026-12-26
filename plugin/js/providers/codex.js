@@ -249,14 +249,16 @@
        *   response.function_call_arguments.delta → 工具参数 JSON 片段（按 item_id 累积）
        *   response.completed                    → 完整 output 数组
        */
-      async runWithTools({ model, messages, tools = [], maxIterations = 50, onEvent, approveTool, signal, thinkingLevel }) {
+      async runWithTools({ model, messages, tools = [], maxIterations = 50, onEvent, approveTool, signal, thinkingLevel, takeSteering }) {
+        const effectiveMaxIterations = global.WpsAiLoopGuard?.resolveMaxIterations?.(maxIterations) ?? (Number(maxIterations) === 0 ? Infinity : (Number(maxIterations) || 50));
         const { systemPrompt, inputMessages } = splitMessages(messages);
         const inputItems = toResponseInput(inputMessages);
         const toolSpecs = tools.map((def) => global.WpsAiToolRegistry.toCodexToolSpec(def));
         const thinkingParams = global.WpsAiCapabilities?.buildThinkingParams("codex", thinkingLevel, model);
 
-        for (let iter = 0; iter < maxIterations; iter += 1) {
+        for (let iter = 0; iter < effectiveMaxIterations; iter += 1) {
           if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+          for (const text of takeSteering?.() || []) inputItems.push({ role: "user", content: text });
           const body = {
             model,
             store: false,
@@ -369,6 +371,11 @@
           }
 
           if (functionCalls.length === 0) {
+            const steering = iter + 1 < effectiveMaxIterations ? takeSteering?.() || [] : [];
+            if (steering.length) {
+              for (const text of steering) inputItems.push({ role: "user", content: text });
+              continue;
+            }
             await onEvent?.({ type: "done", text: fullText });
             return { content: fullText, iterations: iter + 1 };
           }
@@ -409,10 +416,12 @@
         }
 
         await onEvent?.({ type: "done", text: "", aborted: true });
-        throw new Error(`工具调用循环达到上限（${maxIterations}）。`);
+        throw (global.WpsAiLoopGuard?.limitReachedError?.(effectiveMaxIterations)
+          || Object.assign(new Error(`工具调用循环达到上限（${effectiveMaxIterations}）。`), { code: "MAX_TOOL_ITERATIONS", limit: effectiveMaxIterations }));
       }
     };
   }
 
+  global.WpsAiCodexAuthHeaders = buildHeaders;
   global.WpsAiProviderRegistry?.register("codex", createCodexProvider);
 })(window);

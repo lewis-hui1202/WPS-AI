@@ -181,16 +181,19 @@
   registry.registerTool({
     name: "wps_manage_revisions",
     hosts: ["wps"],
-    description: "处理 WPS 文字 修订。action：accept_all(接受全部)/reject_all(拒绝全部)/enable_track(打开修订)/disable_track(关闭修订)。",
+    description: "处理 WPS 文字 修订。action：list(列出修订)/accept_all(接受全部)/reject_all(拒绝全部)/enable_track(打开修订)/disable_track(关闭修订)。",
     parameters: {
       type: "object",
       required: ["action"],
-      properties: { action: { type: "string", enum: ["accept_all", "reject_all", "enable_track", "disable_track"] } }
+      properties: {
+        action: { type: "string", enum: ["list", "accept_all", "reject_all", "enable_track", "disable_track"] },
+        max: { type: "integer", minimum: 1, description: "action=list 时最多返回条数" }
+      }
     },
-    handler: async ({ action } = {}) => {
+    handler: async ({ action, max } = {}) => {
       const fn = writer().manageRevisions;
       if (typeof fn !== "function") throw new Error("当前宿主不支持处理修订。");
-      return await fn.call(writer(), action);
+      return await fn.call(writer(), action, { max });
     }
   });
 
@@ -209,7 +212,7 @@
   registry.registerTool({
     name: "wps_format_paragraph",
     hosts: ["wps"],
-    description: "设置段落格式（字体之外的排版）。scope=selection(选区,默认)/document(全文)。alignment 对齐(left/center/right/justify/distribute)；leftIndent/rightIndent/firstLineIndent 缩进(磅)；lineSpacing 行距(磅) + lineSpacingRule(single/oneAndHalf/double/atLeast/exactly/multiple)；spaceBefore/spaceAfter 段前段后(磅)。",
+    description: "设置段落格式（字体之外的排版）。scope=selection(选区,默认)/document(全文)。alignment 对齐(left/center/right/justify/distribute)；leftIndent/rightIndent/firstLineIndent 缩进(磅)；lineSpacing 行距(磅) + lineSpacingRule(single/oneAndHalf/double/atLeast/exactly/multiple)；spaceBefore/spaceAfter 段前段后(磅)。如需同时修改 3 个以上段落或批量改标题编号/缩进/字体，优先用 wps_batch_format_paragraphs 一次完成，避免逐段 select+format 消耗轮数。",
     parameters: {
       type: "object",
       properties: {
@@ -228,15 +231,82 @@
   });
 
   registry.registerTool({
-    name: "wps_set_header_footer",
+    name: "wps_batch_format_paragraphs",
     hosts: ["wps"],
-    description: "设置页眉或页脚。target=header/footer。text=文字内容；pageNumber=true 插入页码；alignment 对齐(left/center/right)。",
+    description: "批量设置或改写多个段落（一次调用最多 200 段）：把标题编号、样式、字体、字号、加粗、斜体、颜色(#RRGGBB)、对齐、缩进、行距、段前段后、大纲级别一次性应用，大幅减少轮数。批量改 3 个以上段落时优先用本工具，不要逐段调用 wps_select_paragraph + wps_format_paragraph。支持 defaults 公共字段 + items 逐项覆盖；dryRun=true 只预览计划不改文档。",
     parameters: {
       type: "object",
-      required: ["target"],
+      required: ["items"],
+      properties: {
+        defaults: {
+          type: "object",
+          description: "所有段落共用的默认样式字段（可被单项覆盖）",
+          properties: {
+            style: { type: "string" },
+            fontName: { type: "string" },
+            fontSize: { type: "number" },
+            bold: { type: "boolean" },
+            italic: { type: "boolean" },
+            color: { type: "string", description: "#RRGGBB" },
+            alignment: { type: "string", enum: ["left", "center", "right", "justify", "distribute"] },
+            leftIndent: { type: "number" },
+            rightIndent: { type: "number" },
+            firstLineIndent: { type: "number" },
+            lineSpacing: { type: "number" },
+            lineSpacingRule: { type: "string", enum: ["single", "oneAndHalf", "double", "atLeast", "exactly", "multiple"] },
+            spaceBefore: { type: "number" },
+            spaceAfter: { type: "number" },
+            outlineLevel: { type: "integer", minimum: 1, maximum: 10 }
+          }
+        },
+        items: {
+          type: "array",
+          description: "待处理段落清单，index 为 1-based 段落序号",
+          items: {
+            type: "object",
+            required: ["index"],
+            properties: {
+              index: { type: "integer", minimum: 1 },
+              text: { type: "string", description: "可选：替换该段落文本（不传则保留原文）" },
+              style: { type: "string" },
+              fontName: { type: "string" },
+              fontSize: { type: "number" },
+              bold: { type: "boolean" },
+              italic: { type: "boolean" },
+              color: { type: "string", description: "#RRGGBB" },
+              alignment: { type: "string", enum: ["left", "center", "right", "justify", "distribute"] },
+              leftIndent: { type: "number" },
+              rightIndent: { type: "number" },
+              firstLineIndent: { type: "number" },
+              lineSpacing: { type: "number" },
+              lineSpacingRule: { type: "string", enum: ["single", "oneAndHalf", "double", "atLeast", "exactly", "multiple"] },
+              spaceBefore: { type: "number" },
+              spaceAfter: { type: "number" },
+              outlineLevel: { type: "integer", minimum: 1, maximum: 10 }
+            }
+          }
+        },
+        dryRun: { type: "boolean", description: "true 时仅返回计划，不修改文档" }
+      }
+    },
+    handler: async (opts = {}) => {
+      const fn = writer().batchFormatParagraphs;
+      if (typeof fn !== "function") throw new Error("当前宿主不支持批量段落排版。");
+      return await fn.call(writer(), opts);
+    }
+  });
+
+  registry.registerTool({
+    name: "wps_set_header_footer",
+    hosts: ["wps"],
+    description: "设置页眉或页脚。可传 target=header/footer + text=文字内容；也支持快捷参数 header/footer 同时设置。pageNumber=true 插入页码；alignment 对齐(left/center/right)。",
+    parameters: {
+      type: "object",
       properties: {
         target: { type: "string", enum: ["header", "footer"] },
         text: { type: "string" },
+        header: { type: "string", description: "页眉文字（快捷参数，等价于 target=header + text）" },
+        footer: { type: "string", description: "页脚文字（快捷参数，等价于 target=footer + text）" },
         pageNumber: { type: "boolean" },
         alignment: { type: "string", enum: ["left", "center", "right"] }
       }
@@ -403,13 +473,17 @@
     description: "接受或拒绝单条修订（按序号，配合 wps_read_revisions 的 index）。index=修订序号(1起)，action=accept(默认)/reject。",
     parameters: {
       type: "object",
-      required: ["index"],
-      properties: { index: { type: "integer", minimum: 1 }, action: { type: "string", enum: ["accept", "reject"] } }
+      properties: {
+        index: { type: "integer", minimum: 1, description: "修订序号（从 1 开始；与 revisionIndex 二选一）" },
+        revisionIndex: { type: "integer", minimum: 1, description: "index 的别名" },
+        action: { type: "string", enum: ["accept", "reject"] }
+      }
     },
     handler: async (opts = {}) => {
       const fn = writer().acceptRejectRevision;
       if (typeof fn !== "function") throw new Error("当前宿主不支持逐条修订。");
-      return await fn.call(writer(), opts);
+      const normalizedOpts = { ...opts, index: opts.index != null ? opts.index : opts.revisionIndex };
+      return await fn.call(writer(), normalizedOpts);
     }
   });
 
@@ -490,6 +564,7 @@
     description: [
       "读取 WPS 文字 文档内容。mode：text(默认，纯文本) / structured(带样式的结构化块) / outline(仅标题大纲)。",
       "按节读：paragraphRange:[起,止] 按段落序号（1 起，闭区间）；或 fromHeadingIndex/toHeadingIndex 传 wps_get_outline 返回的 index（止=下一个标题的 index 即取该节）。",
+      "段落序号上界以 wps_get_doc_stats 的 paragraphIndexCount 为准（含表格单元格段落，可能大于 paragraphs）；越界会报错。",
       "大文档分页：maxChars+offset，截断时返回 truncated 与 nextOffset。",
       "文中 [图片N]/[表格N] 等是嵌入对象占位符；要理解图片内容时用 wps_list_images 拿 index，再调用 wps_read_image（[图片N] 的编号与 wps_list_images.index 不是同一套，以工具返回为准）。"
     ].join("\n"),
@@ -543,6 +618,16 @@
         const total = document.Paragraphs?.Count || 0;
         const from = Array.isArray(paragraphRange) ? paragraphRange[0] : fromHeadingIndex;
         const to = Array.isArray(paragraphRange) ? paragraphRange[1] : toHeadingIndex;
+        // 越界段落必须报错，不能像 clampIndexRange 那样静默夹到末段——否则 AI 会拿到
+        // 最后一段/空文本却以为读到了指定范围（与 wps_select_paragraph 的报错行为保持一致）。
+        for (const value of [from, to]) {
+          if (value == null) continue;
+          const n = Math.floor(Number(value));
+          if (!Number.isFinite(n)) continue;
+          if (n < 1 || n > total) {
+            throw new Error(`段落 ${n} 不存在（文档共 ${total} 段），请先用 wps_read_document 或 wps_get_outline 查看真实段落序号。`);
+          }
+        }
         const r = ru.clampIndexRange({ from, to, count: total });
         range = { fromParagraph: r.from, toParagraph: r.to };
         const parts = [];
@@ -692,23 +777,52 @@
     }
   });
 
+  const ANCHOR_PARAMS = {
+    paragraphIndex: { type: "integer", minimum: 1, description: "可选：目标段落序号（从 1 开始，见 wps_read_document 的结构化段落列表）" },
+    matchText: { type: "string", description: "可选：按包含的文字定位目标段落（与 paragraphIndex 二选一）" },
+    occurrence: { type: "integer", minimum: 1, description: "matchText 匹配多个段落时取第几个，默认 1" },
+    position: { type: "string", enum: ["before", "after"], description: "相对目标段落的位置：before=段前，after=段后（默认 after）" }
+  };
+
+  function hasParagraphAnchor({ paragraphIndex, index, matchText } = {}) {
+    const targetIdx = (paragraphIndex != null && paragraphIndex !== "") ? paragraphIndex : index;
+    return (targetIdx != null && targetIdx !== "") || (typeof matchText === "string" && matchText.trim().length > 0);
+  }
+
   registry.registerTool({
     name: "wps_insert_text",
     hosts: ["wps"],
-    description: "在当前光标处插入内容。用结构化 blocks 数组（标题/段落/列表/表格等），直接渲染成 Word 原生格式；不要传 markdown。简单纯文本可用 text。",
+    description: "在当前光标处插入内容；也可用 paragraphIndex 或 matchText + position(before/after) 定位到指定段落前/后插入。用结构化 blocks 数组（标题/段落/列表/表格等），直接渲染成 Word 原生格式；不要传 markdown。简单纯文本可用 text。",
     parameters: {
       type: "object",
-      properties: { blocks: BLOCK_SCHEMA, text: { type: "string", description: "纯文本快捷插入（无格式时用）" } }
+      properties: {
+        blocks: BLOCK_SCHEMA,
+        text: { type: "string", description: "纯文本快捷插入（无格式时用）" },
+        ...ANCHOR_PARAMS
+      }
     },
-    handler: async ({ blocks, text } = {}) => {
+    handler: async ({ blocks, text, paragraphIndex, index, matchText, occurrence, position } = {}) => {
+      const targetIndex = (paragraphIndex != null && paragraphIndex !== "") ? paragraphIndex : index;
       const normalized = normalizeBlocksOrText(blocks, text);
       if (!normalized.count) throw new Error("wps_insert_text 收到空内容，未执行插入。");
+      let anchoredAt = null;
+      if (hasParagraphAnchor({ paragraphIndex: targetIndex, matchText })) {
+        if (typeof writer().prepareParagraphSlot !== "function") {
+          throw new Error("当前宿主不支持按段落定位插入，请先选中位置再插入。");
+        }
+        anchoredAt = await writer().prepareParagraphSlot({ paragraphIndex: targetIndex, matchText, occurrence, position });
+      }
       await writer().insertText(normalized.payload, {});
       return {
         inserted: normalized.count,
         mode: normalized.mode,
         coerced: normalized.coerced,
-        warning: normalized.warning
+        warning: normalized.warning,
+        anchoredAt: anchoredAt ? {
+          paragraphIndex: anchoredAt.paragraphIndex,
+          insertParagraphIndex: anchoredAt.insertParagraphIndex,
+          position: anchoredAt.position
+        } : undefined
       };
     }
   });
@@ -748,6 +862,45 @@
       await writer().replaceSelectionText(normalized.payload, {});
       return {
         replaced: normalized.count,
+        mode: normalized.mode,
+        coerced: normalized.coerced,
+        warning: normalized.warning
+      };
+    }
+  });
+
+  registry.registerTool({
+    name: "wps_replace_paragraph",
+    hosts: ["wps"],
+    description: "替换指定段落的内容（不依赖光标/选区）。用 paragraphIndex（1 起，见 wps_read_document；兼容 index 别名）或 matchText（按包含文字）定位原段落，再用 blocks 或 text 写入新内容；可替换为标题/段落/列表/表格/多段。原段落是列表时 paragraph 块会保留列表格式。",
+    parameters: {
+      type: "object",
+      properties: {
+        paragraphIndex: ANCHOR_PARAMS.paragraphIndex,
+        index: { type: "integer", minimum: 1, description: "paragraphIndex 的别名（从 1 开始）" },
+        matchText: { type: "string", description: "按包含的文字定位要替换的原段落（与 paragraphIndex 二选一）" },
+        occurrence: ANCHOR_PARAMS.occurrence,
+        blocks: BLOCK_SCHEMA,
+        text: { type: "string", description: "纯文本替换（无格式时用）" }
+      }
+    },
+    handler: async ({ paragraphIndex, index, matchText, occurrence, blocks, text } = {}) => {
+      const targetIndex = (paragraphIndex != null && paragraphIndex !== "") ? paragraphIndex : index;
+      if (!hasParagraphAnchor({ paragraphIndex: targetIndex, matchText })) {
+        throw new Error("wps_replace_paragraph 需要 paragraphIndex 或 matchText（也可传 index）指定要替换的段落。");
+      }
+      const normalized = normalizeBlocksOrText(blocks, text);
+      if (!normalized.count) throw new Error("wps_replace_paragraph 收到空内容，未执行替换。");
+      if (typeof writer().replaceParagraph !== "function") {
+        throw new Error("当前宿主不支持按段落替换，请先读取文档后用 wps_select_paragraph + wps_replace_selection。");
+      }
+      const res = await writer().replaceParagraph(normalized.payload, { paragraphIndex: targetIndex, matchText, occurrence });
+      return {
+        replaced: res.replaced,
+        paragraphIndex: res.paragraphIndex,
+        matchedBy: res.matchedBy,
+        matchCount: res.matchCount,
+        originalText: res.originalText,
         mode: normalized.mode,
         coerced: normalized.coerced,
         warning: normalized.warning
@@ -1193,10 +1346,14 @@
     });
   }
 
-  async function verifyDocumentImageCounts(document, before, strategyName, delayMs = 80) {
-    await shortDelay(delayMs);
-    const after = imageCounts(document);
-    const inserted = imageCountIncreased(before, after);
+  async function verifyDocumentImageCounts(document, before, strategyName, delayMs = 40) {
+    let after = imageCounts(document);
+    let inserted = imageCountIncreased(before, after);
+    if (!inserted && delayMs > 0) {
+      await shortDelay(delayMs);
+      after = imageCounts(document);
+      inserted = imageCountIncreased(before, after);
+    }
     return { after, inserted, comparable: hasComparableCounts(before, after) };
   }
 
@@ -1502,11 +1659,16 @@
       }
     ];
 
+    const startedAt = Date.now();
+    const INSERT_DEADLINE_MS = 25000;
+    const budgetExceeded = () => Date.now() - startedAt >= INSERT_DEADLINE_MS;
     const files = Array.isArray(fileNames) ? fileNames : await localImagePathCandidates(fileNames);
     debugLog("path-candidates", { files: files.map(shortPath) });
 
     for (const candidate of files) {
+      if (budgetExceeded()) break;
       for (const strategy of strategies) {
+        if (budgetExceeded()) break;
         const before = imageCounts(document);
         debugLog("try", { strategy: strategy.name, before, fileName: shortPath(candidate) });
         try {
@@ -1555,7 +1717,7 @@
         }
       }
 
-      if (!/^https?:\/\//i.test(candidate)) {
+      if (!budgetExceeded() && !/^https?:\/\//i.test(candidate)) {
         deferredFieldCandidates.push(candidate);
         try {
           const rtfInserted = await insertByRtfPict(document, app, sel, candidate, width, height);
@@ -1567,24 +1729,28 @@
           debugLog("range-insert-file-rtf-failed", { fileName: shortPath(candidate), error: e?.message || String(e) });
         }
 
-        try {
-          const htmlInserted = await insertByHtmlFragment(document, app, sel, candidate, width, height);
-          htmlInserted.attempts = attempts.concat([{ strategy: htmlInserted.strategy, fileName: candidate, before: htmlInserted.before, after: htmlInserted.after, inserted: true, shape: shapeInfo(htmlInserted.shape) }]);
-          htmlInserted.fileName = candidate;
-          debugLog("success", { strategy: htmlInserted.strategy, before: htmlInserted.before, after: htmlInserted.after, shape: shapeInfo(htmlInserted.shape), fileName: shortPath(candidate) });
-          return htmlInserted;
-        } catch (e) {
-          debugLog("range-insert-file-html-failed", { fileName: shortPath(candidate), error: e?.message || String(e) });
+        if (!budgetExceeded()) {
+          try {
+            const htmlInserted = await insertByHtmlFragment(document, app, sel, candidate, width, height);
+            htmlInserted.attempts = attempts.concat([{ strategy: htmlInserted.strategy, fileName: candidate, before: htmlInserted.before, after: htmlInserted.after, inserted: true, shape: shapeInfo(htmlInserted.shape) }]);
+            htmlInserted.fileName = candidate;
+            debugLog("success", { strategy: htmlInserted.strategy, before: htmlInserted.before, after: htmlInserted.after, shape: shapeInfo(htmlInserted.shape), fileName: shortPath(candidate) });
+            return htmlInserted;
+          } catch (e) {
+            debugLog("range-insert-file-html-failed", { fileName: shortPath(candidate), error: e?.message || String(e) });
+          }
         }
 
-        try {
-          const clipboardInserted = await insertByClipboardImage(document, app, sel, candidate, width, height);
-          clipboardInserted.attempts = attempts.concat([{ strategy: clipboardInserted.strategy, fileName: candidate, before: clipboardInserted.before, after: clipboardInserted.after, inserted: true, shape: shapeInfo(clipboardInserted.shape) }]);
-          clipboardInserted.fileName = candidate;
-          debugLog("success", { strategy: clipboardInserted.strategy, before: clipboardInserted.before, after: clipboardInserted.after, shape: shapeInfo(clipboardInserted.shape), fileName: shortPath(candidate) });
-          return clipboardInserted;
-        } catch (e) {
-          debugLog("selection-paste-image-clipboard-failed", { fileName: shortPath(candidate), error: e?.message || String(e) });
+        if (!budgetExceeded()) {
+          try {
+            const clipboardInserted = await insertByClipboardImage(document, app, sel, candidate, width, height);
+            clipboardInserted.attempts = attempts.concat([{ strategy: clipboardInserted.strategy, fileName: candidate, before: clipboardInserted.before, after: clipboardInserted.after, inserted: true, shape: shapeInfo(clipboardInserted.shape) }]);
+            clipboardInserted.fileName = candidate;
+            debugLog("success", { strategy: clipboardInserted.strategy, before: clipboardInserted.before, after: clipboardInserted.after, shape: shapeInfo(clipboardInserted.shape), fileName: shortPath(candidate) });
+            return clipboardInserted;
+          } catch (e) {
+            debugLog("selection-paste-image-clipboard-failed", { fileName: shortPath(candidate), error: e?.message || String(e) });
+          }
         }
       }
     }
@@ -1604,6 +1770,7 @@
       skippedNonJpeg: hasJpegFieldCandidate ? deferredFieldCandidates.filter((x) => !isJpegPath(x)).map(shortPath) : []
     });
     for (const candidate of orderedFieldCandidates) {
+      if (budgetExceeded()) break;
       try {
         const fieldInserted = await insertByIncludePictureField(document, app, sel, candidate, width, height);
         fieldInserted.attempts = attempts.concat([{ strategy: fieldInserted.strategy, fileName: candidate, before: fieldInserted.before, after: fieldInserted.after, inserted: true, shape: shapeInfo(fieldInserted.shape) }]);
@@ -1615,9 +1782,9 @@
     }
 
     const last = attempts[attempts.length - 1] || null;
-    const textProbe = await probeTextWrite(document, sel);
+    const textProbe = budgetExceeded() ? { skipped: "time-budget-exceeded" } : await probeTextWrite(document, sel);
     debugLog("text-write-probe", textProbe);
-    debugLog("failed", { fileName: shortPath(Array.isArray(fileNames) ? fileNames[0] : fileNames), last, textProbe });
+    debugLog("failed", { fileName: shortPath(Array.isArray(fileNames) ? fileNames[0] : fileNames), last, textProbe, timedOut: budgetExceeded() });
     throw new Error(`WPS 未确认图片已插入。fileName=${Array.isArray(fileNames) ? fileNames[0] : fileNames}；最后状态=${JSON.stringify(last)}；文本写入探针=${JSON.stringify(textProbe)}`);
   }
 
@@ -1685,7 +1852,7 @@
   registry.registerTool({
     name: "wps_get_doc_stats",
     hosts: ["wps"],
-    description: "获取当前文档统计信息：总字符数、汉字数、段落数、页数。",
+    description: "获取当前文档统计信息：总字符数、汉字数、段落数、页数。paragraphs 为统计段落数（可能不含表格单元格段落）；段落索引类工具（paragraphIndex / wps_read_document）的最大可用序号以 paragraphIndexCount 为准。",
     parameters: { type: "object", properties: {} },
     handler: async () => {
       const document = await getActiveDocument();
@@ -1703,6 +1870,8 @@
       stats.paragraphs = safe(4);
       stats.charactersWithSpaces = safe(5);
       stats.farEastCharacters = safe(6); // 汉字数
+      // Paragraphs.Count 包含表格单元格段落，才是 wps_read_document / paragraphIndex 使用的真实索引上界
+      try { stats.paragraphIndexCount = Number(document.Paragraphs?.Count) || 0; } catch (e) { stats.paragraphIndexCount = null; }
       try { stats.name = document.Name; } catch (e) { stats.name = null; }
       try { stats.saved = !!document.Saved; } catch (e) {}
       return stats;
@@ -1712,21 +1881,24 @@
   registry.registerTool({
     name: "wps_get_outline",
     hosts: ["wps"],
-    description: "提取文档大纲（标题样式段落的层级和文本）。每项含 level（1-9）、text、index。minLevel/maxLevel 限定层级区间；includeRange=true 附带每节 range{start,end}（配合 wps_read_document 的 paragraphRange/fromHeadingIndex 按节读）；limit 限条数。",
+    description: "提取文档大纲（支持标题样式段落及 OutlineLevel 1-9 大纲级别）。每项含 level（1-9）、text、index（段落序号）；includeRange=true 附带 range{start,end}；includeTextPreview=true 附带该标题下紧邻正文的简短预览，方便长文档快速定位。",
     parameters: {
       type: "object",
       properties: {
         minLevel: { type: "integer", minimum: 1, maximum: 9, description: "从第几级标题开始，默认 1" },
         maxLevel: { type: "integer", minimum: 1, maximum: 9, default: 3, description: "提取到第几级标题为止，默认 3" },
-        includeRange: { type: "boolean", description: "为每个标题附带 range{start,end}，配合 wps_read_document 按节读" },
+        includeRange: { type: "boolean", description: "为每个标题附带 range{start,end}（文档字符位置，不是段落序号）" },
+        includeTextPreview: { type: "boolean", description: "为每个标题附带其后紧邻正文的简短预览" },
+        maxPreviewLen: { type: "integer", minimum: 20, maximum: 300, default: 80 },
         limit: { type: "integer", minimum: 1, description: "最多返回标题条数" }
       }
     },
-    handler: async ({ minLevel = 1, maxLevel = 3, includeRange = false, limit } = {}) => {
+    handler: async ({ minLevel = 1, maxLevel = 3, includeRange = false, includeTextPreview = false, maxPreviewLen = 80, limit } = {}) => {
       const document = await getActiveDocument();
       const paragraphs = document.Paragraphs;
       const count = paragraphs?.Count || 0;
       const cap = limit && limit > 0 ? Math.floor(limit) : Infinity;
+      const previewCap = Math.max(20, Math.min(300, Number(maxPreviewLen) || 80));
       const out = [];
       let truncated = false;
       for (let i = 1; i <= count; i += 1) {
@@ -1736,9 +1908,16 @@
           const style = p.Style;
           styleName = typeof style === "string" ? style : (style?.NameLocal || style?.Name || "");
         } catch (e) { styleName = ""; }
+        let level = 0;
         const m = /^(?:Heading|标题)\s*(\d)/i.exec(styleName);
-        if (m) {
-          const level = parseInt(m[1], 10);
+        if (m) level = parseInt(m[1], 10);
+        if (!level) {
+          try {
+            const ol = Number(p.Format?.OutlineLevel ?? p.Range?.ParagraphFormat?.OutlineLevel);
+            if (ol >= 1 && ol <= 9) level = ol;
+          } catch (e) {}
+        }
+        if (level) {
           if (level >= minLevel && level <= maxLevel) {
             if (out.length >= cap) { truncated = true; break; }
             let text = "";
@@ -1746,6 +1925,16 @@
             const item = { level, text, index: i };
             if (includeRange) {
               try { item.range = { start: p.Range.Start, end: p.Range.End }; } catch (e) { item.range = null; }
+            }
+            if (includeTextPreview) {
+              let preview = "";
+              for (let j = i + 1; j <= Math.min(count, i + 3); j += 1) {
+                try {
+                  const nt = String(paragraphs.Item(j).Range?.Text || "").replace(/[\r\n\s]+/g, " ").trim();
+                  if (nt) { preview = nt.slice(0, previewCap); break; }
+                } catch (e) {}
+              }
+              item.preview = preview;
             }
             out.push(item);
           }
@@ -1920,7 +2109,7 @@
   registry.registerTool({
     name: "wps_insert_table",
     hosts: ["wps"],
-    description: "在当前光标位置插入表格。可选 data 是二维数组用于初始填充。",
+    description: "在当前光标位置插入表格；也可用 paragraphIndex 或 matchText + position(before/after) 定位到指定段落前/后插入。可选 data 是二维数组用于初始填充。",
     parameters: {
       type: "object",
       required: ["rows", "cols"],
@@ -1931,11 +2120,19 @@
           type: "array",
           description: "二维数组，外层为行内层为列；单元格按 String() 写入。可省略。",
           items: { type: "array", items: { type: "string" } }
-        }
+        },
+        ...ANCHOR_PARAMS
       }
     },
-    handler: async ({ rows, cols, data } = {}) => {
+    handler: async ({ rows, cols, data, paragraphIndex, matchText, occurrence, position } = {}) => {
       const document = await getActiveDocument();
+      let anchoredAt = null;
+      if (hasParagraphAnchor({ paragraphIndex, matchText })) {
+        if (typeof writer().prepareParagraphSlot !== "function") {
+          throw new Error("当前宿主不支持按段落定位插入，请先选中位置再插入表格。");
+        }
+        anchoredAt = await writer().prepareParagraphSlot({ paragraphIndex, matchText, occurrence, position });
+      }
       const app = await getApp();
       const sel = app.Selection;
       if (!sel) throw new Error("未获取到 Selection。");
@@ -1952,30 +2149,92 @@
           }
         }
       }
-      return { rows, cols, filled: !!data };
+      return {
+        rows, cols, filled: !!data,
+        anchoredAt: anchoredAt ? {
+          paragraphIndex: anchoredAt.paragraphIndex,
+          insertParagraphIndex: anchoredAt.insertParagraphIndex,
+          position: anchoredAt.position
+        } : undefined
+      };
     }
   });
 
   registry.registerTool({
     name: "wps_insert_hyperlink",
     hosts: ["wps"],
-    description: "在当前光标位置插入超链接。textToDisplay 留空时显示 URL 本身。",
+    description: "在当前光标位置插入超链接。url（兼容 address/href 别名）为链接地址；textToDisplay（兼容 text/displayText 别名）留空时显示 URL 本身。",
     parameters: {
       type: "object",
-      required: ["url"],
       properties: {
-        url: { type: "string" },
-        textToDisplay: { type: "string" },
+        url: { type: "string", description: "链接地址（与 address 二选一）" },
+        address: { type: "string", description: "url 的别名" },
+        textToDisplay: { type: "string", description: "显示文本（兼容 text 别名）" },
+        text: { type: "string", description: "textToDisplay 的别名" },
         screenTip: { type: "string", description: "鼠标悬停提示" }
       }
     },
-    handler: async ({ url, textToDisplay, screenTip } = {}) => {
+    handler: async ({ url, address, href, textToDisplay, text, displayText: displayTextAlias, screenTip } = {}) => {
+      const targetUrl = String(url ?? address ?? href ?? "").trim();
+      if (!targetUrl) {
+        throw new Error("wps_insert_hyperlink 需要 url（或 address）参数。");
+      }
       const document = await getActiveDocument();
       const app = await getApp();
       const sel = app.Selection;
       if (!sel) throw new Error("未获取到 Selection。");
-      document.Hyperlinks.Add(sel.Range, url, undefined, screenTip, textToDisplay || url);
-      return { url, textToDisplay: textToDisplay || url };
+      const displayText = String(textToDisplay ?? text ?? displayTextAlias ?? targetUrl);
+      const tip = screenTip != null ? String(screenTip) : "";
+      const beforeCount = collectionCount(document.Hyperlinks);
+      const readHlText = (hl) => {
+        const t1 = safeRead(hl, "TextToDisplay");
+        const t2 = safeRead(hl?.Range, "Text");
+        return String(t1 || t2 || "").trim();
+      };
+      // SubAddress / ScreenTip 传空串而非 undefined，避免 WPS JSAPI 截断后续 TextToDisplay 参数
+      let hl = null;
+      try {
+        hl = document.Hyperlinks.Add(sel.Range, targetUrl, "", tip, displayText);
+      } catch (e) {
+        hl = document.Hyperlinks.Add(sel.Range, targetUrl);
+      }
+      let afterCount = collectionCount(document.Hyperlinks);
+      if (!hl && typeof beforeCount === "number" && typeof afterCount === "number" && afterCount > beforeCount) {
+        hl = collectionItem(document.Hyperlinks, afterCount);
+      }
+      const needle = displayText.trim();
+      const confirmedByCount = typeof beforeCount !== "number" || typeof afterCount !== "number" || afterCount > beforeCount;
+      let actualText = readHlText(hl);
+      if ((!confirmedByCount || (needle && !actualText.includes(needle))) && sel.Range) {
+        // 首次已新增但缺少显示文本时先删除旧超链接，避免兜底重复插入两条
+        if (hl && typeof beforeCount === "number" && typeof afterCount === "number" && afterCount > beforeCount) {
+          try { hl.Delete?.(); } catch (e) {}
+          hl = null;
+        }
+        // 折叠光标直接 Hyperlinks.Add 在部分 WPS 版本不会写入显示文本：先写入可见文本再绑定超链接
+        const anchor = collapsedSelectionRange(sel) || sel.Range;
+        try {
+          anchor.Text = displayText;
+          hl = document.Hyperlinks.Add(anchor, targetUrl, "", tip, displayText);
+          afterCount = collectionCount(document.Hyperlinks);
+          if (!hl && typeof afterCount === "number" && afterCount > 0) hl = collectionItem(document.Hyperlinks, afterCount);
+          actualText = readHlText(hl) || String(safeRead(anchor, "Text") || "").trim();
+        } catch (e) {}
+      }
+      const finalCountOk = typeof beforeCount !== "number" || typeof afterCount !== "number" || afterCount > beforeCount;
+      if (!finalCountOk) {
+        throw new Error(`插入超链接失败：文档中未新增超链接（url=${targetUrl}）。`);
+      }
+      if (needle && hl && actualText && !actualText.includes(needle)) {
+        try { hl.TextToDisplay = displayText; actualText = readHlText(hl); } catch (e) {}
+      }
+      if (needle && !actualText.includes(needle)) {
+        const docText = String(safeRead(document?.Content, "Text") || "");
+        if (!docText.includes(needle)) {
+          throw new Error(`插入超链接后未能确认显示文本写入文档（期望："${needle}"）。`);
+        }
+      }
+      return { url: targetUrl, textToDisplay: actualText || displayText };
     }
   });
 
@@ -2021,7 +2280,7 @@
   registry.registerTool({
     name: "wps_insert_toc",
     hosts: ["wps"],
-    description: "在当前光标位置插入目录（基于文档中的标题样式）。",
+    description: "在当前光标位置插入目录（基于文档中的标题样式）。若当前光标停留在页眉、页脚、脚注、尾注、批注或文本框内，会自动切回正文开头插入。",
     parameters: {
       type: "object",
       properties: {
@@ -2033,22 +2292,44 @@
     handler: async ({ upperHeadingLevel = 1, lowerHeadingLevel = 3, useHyperlinks = true } = {}) => {
       const document = await getActiveDocument();
       const app = await getApp();
+      // 切回正文视图，避免前面操作（页眉页脚/脚注/水印/文本框）把光标留在非正文区域导致「不允许有目录」
+      try {
+        const view = app?.ActiveWindow?.ActivePane?.View || app?.ActiveWindow?.View;
+        if (view && Number(view.SeekView) !== 0) view.SeekView = 0;
+      } catch (e) {}
       const sel = app.Selection;
       if (!sel) throw new Error("未获取到 Selection。");
+      let tocRange = sel.Range;
+      let relocatedToMainBody = false;
+      const storyType = safeRead(tocRange, "StoryType") ?? safeRead(sel, "StoryType");
+      // wdMainTextStory = 1；脚注(2)/尾注(3)/批注(4)/文本框(5)/页眉页脚(6-11) 均不允许插目录
+      if (storyType != null && Number(storyType) !== 1) {
+        const mainStart = documentRange(document, 0, 0);
+        if (mainStart) {
+          tocRange = mainStart;
+          relocatedToMainBody = true;
+          try { mainStart.Select?.(); } catch (e) {}
+        }
+      }
       // TablesOfContents.Add(Range, UseHeadingStyles, UpperHeadingLevel, LowerHeadingLevel,
       //   UseFields, TableID, RightAlignPageNumbers, IncludePageNumbers, AddedStyles, UseHyperlinks)
-      document.TablesOfContents.Add(
-        sel.Range, true, upperHeadingLevel, lowerHeadingLevel,
+      const toc = document.TablesOfContents.Add(
+        tocRange, true, upperHeadingLevel, lowerHeadingLevel,
         false, undefined, true, true, undefined, useHyperlinks
       );
-      return { upperHeadingLevel, lowerHeadingLevel };
+      const tocText = String(safeRead(toc?.Range, "Text") || "");
+      if (/不允许有目录|Table of Contents.*not allowed/i.test(tocText)) {
+        try { toc?.Delete?.(); } catch (e) {}
+        throw new Error(`插入目录失败：${tocText.trim()}`);
+      }
+      return { upperHeadingLevel, lowerHeadingLevel, relocatedToMainBody: relocatedToMainBody || undefined };
     }
   });
 
   registry.registerTool({
     name: "wps_save",
     hosts: ["wps"],
-    description: "保存当前文档（使用现有路径）。新文档需先在 WPS 里另存为再调用此工具。",
+    description: "仅保存 WPS 文字文档。保存表格请使用 et_save。新文档需先另存为。",
     parameters: { type: "object", properties: {} },
     handler: async () => {
       const document = await getActiveDocument();
@@ -2141,6 +2422,362 @@
     try { t = tables.Item(idx); } catch (e) { throw new Error(`获取第 ${idx} 个表格失败：${e?.message || e}`); }
     if (!t) throw new Error(`第 ${idx} 个表格不存在`);
     return t;
+  }
+
+  // ---- 表格排版（wps_format_table）：内核见 js/table-style.js，这里只负责把 plan 落到 COM/JSAPI ----
+
+  function tableStyleKernel() {
+    const kernel = global.WpsAiTableStyle;
+    if (!kernel || typeof kernel.buildPlan !== "function") throw new Error("表格排版内核未加载（WpsAiTableStyle）。");
+    return kernel;
+  }
+
+  function tableBordersOf(owner) {
+    try { return owner?.Borders || null; } catch (e) { return null; }
+  }
+
+  // WpsBorders.Item(WpsWdBorderType)；个别版本把集合做成了可调用对象，兜底都试一下
+  function tableBorderItem(borders, index) {
+    if (!borders) return null;
+    try { const b = borders.Item(index); if (b) return b; } catch (e) {}
+    try { const b = borders(index); if (b) return b; } catch (e) {}
+    return null;
+  }
+
+  // line=null 表示清除该边（LineStyle=0 wdLineStyleNone）
+  function tableBorderLineApply(border, lineSpec) {
+    if (!border) return false;
+    if (!lineSpec) { try { border.LineStyle = 0; return true; } catch (e) { return false; } }
+    try { border.LineStyle = lineSpec.lineStyle; } catch (e) { return false; }
+    try { border.LineWidth = lineSpec.lineWidth; } catch (e) {}
+    try { border.Color = lineSpec.color || 0; } catch (e) {}
+    return true;
+  }
+
+  function tableSameLine(a, b) {
+    if (!a && !b) return true;
+    if (!a || !b) return false;
+    return a.lineStyle === b.lineStyle && a.lineWidth === b.lineWidth && (a.color || 0) === (b.color || 0);
+  }
+
+  function tableRowAt(t, r) {
+    try { return t.Rows.Item(r); } catch (e) { return null; }
+  }
+
+  function tableCellAt(t, r, c) {
+    try { const cell = t.Cell(r, c); if (cell) return cell; } catch (e) {}
+    try { return t.Rows.Item(r).Cells.Item(c); } catch (e) {}
+    return null;
+  }
+
+  // 读表格为二维文本；合并单元格等导致个别格读不到时留空并记警告
+  function readTableMatrix(t) {
+    const warnings = [];
+    let rowCount = 0;
+    try { rowCount = Number(t.Rows?.Count) || 0; } catch (e) {}
+    if (!rowCount) { try { rowCount = Number(t.Range?.Rows?.Count) || 0; } catch (e) {} }
+    if (!rowCount) throw new Error("表格没有行。");
+    let colCount = 0;
+    try { colCount = Number(t.Columns?.Count) || 0; } catch (e) { warnings.push("columns_count_unavailable"); }
+    if (!colCount) { try { colCount = Number(t.Rows.Item(1).Cells.Count) || 0; } catch (e) {} }
+    if (!colCount) throw new Error("无法读取表格列数。");
+    let failedCells = 0;
+    const rows = [];
+    for (let r = 1; r <= rowCount; r += 1) {
+      const row = [];
+      for (let c = 1; c <= colCount; c += 1) {
+        const cell = tableCellAt(t, r, c);
+        if (!cell) { failedCells += 1; row.push(""); continue; }
+        let text = "";
+        try { text = cleanCellText(cell.Range?.Text); } catch (e) { failedCells += 1; }
+        row.push(text);
+      }
+      rows.push(row);
+    }
+    if (failedCells) warnings.push("some_cells_unreadable（可能含合并单元格）");
+    return { rows, rowCount, colCount, warnings };
+  }
+
+  // 行级底纹（优先 Row.Shading，失败退化为逐单元格 Cell.Shading）
+  function tableSetRowShading(row, bgr) {
+    try {
+      const shading = row.Shading;
+      if (shading) {
+        try { shading.Texture = 0; } catch (e) {}
+        shading.BackgroundPatternColor = bgr;
+        return true;
+      }
+    } catch (e) {}
+    let ok = false;
+    try {
+      const cells = row.Cells;
+      const count = Number(cells?.Count) || 0;
+      for (let i = 1; i <= count; i += 1) {
+        const shading = cells.Item(i)?.Shading;
+        if (!shading) continue;
+        try { shading.Texture = 0; } catch (e) {}
+        shading.BackgroundPatternColor = bgr;
+        ok = true;
+      }
+    } catch (e) {}
+    return ok;
+  }
+
+  function tableSetCellAlign(cell, alignName, verticalAlignValue, report, warn) {
+    const ALIGN = tableStyleKernel().ALIGN;
+    const value = ALIGN[alignName];
+    if (value != null) {
+      try { cell.Range.ParagraphFormat.Alignment = value; report.applied.cellsFormatted += 1; }
+      catch (e) { warn("cell_align_failed"); }
+    }
+    if (verticalAlignValue != null) {
+      try { cell.VerticalAlignment = verticalAlignValue; } catch (e) { warn("cell_valign_failed"); }
+    }
+  }
+
+  // 清掉旧样式/旧框线/旧表头底纹，保证预设效果可复现
+  function tableClearTableStyling(t, plan, report, warn) {
+    try { t.Style = -106; report.applied.clearedStyle = true; } catch (e) { warn("clear_style_failed"); } // wdStyleNormalTable
+    const borders = tableBordersOf(t);
+    if (borders) {
+      const kernel = tableStyleKernel();
+      for (const edge of kernel.BORDER_EDGES) {
+        const border = tableBorderItem(borders, kernel.BORDER_INDEX[edge]);
+        if (border) { try { border.LineStyle = 0; } catch (e) {} }
+      }
+    }
+    const shadeRows = plan.preset === "plain" ? plan.rowCount : plan.headerRows;
+    for (let r = 1; r <= shadeRows; r += 1) {
+      const row = tableRowAt(t, r);
+      if (row) tableSetRowShading(row, -16777216); // wdColorAutomatic → 去底纹
+    }
+  }
+
+  function tableApplyBorders(t, plan, report, warn) {
+    const kernel = tableStyleKernel();
+    const borders = tableBordersOf(t);
+    if (!borders) { warn("borders_unavailable"); return; }
+    let itemOk = 0;
+    for (const edge of kernel.BORDER_EDGES) {
+      const lineSpec = plan.borders[edge];
+      const border = tableBorderItem(borders, kernel.BORDER_INDEX[edge]);
+      if (!border) continue;
+      if (tableBorderLineApply(border, lineSpec)) {
+        itemOk += 1;
+        report.applied.borders.push(`${edge}:${lineSpec ? lineSpec.lineWidth : "none"}`);
+      }
+    }
+    if (!itemOk) {
+      // 兜底：Borders.Item 不可用时用聚合属性（仅六边一致的网格类/无框线可表达）
+      const uniform = (edges) => edges.every((e) => tableSameLine(plan.borders[e], plan.borders[edges[0]]));
+      const outside = ["top", "left", "bottom", "right"];
+      const inside = ["insideH", "insideV"];
+      if (uniform(outside) && uniform(inside)) {
+        const outer = plan.borders.top;
+        const inner = plan.borders.insideH;
+        try {
+          if (outer) { borders.OutsideLineStyle = outer.lineStyle; borders.OutsideLineWidth = outer.lineWidth; borders.OutsideColor = outer.color || 0; }
+          else borders.OutsideLineStyle = 0;
+          if (inner) { borders.InsideLineStyle = inner.lineStyle; borders.InsideLineWidth = inner.lineWidth; borders.InsideColor = inner.color || 0; }
+          else borders.InsideLineStyle = 0;
+          report.applied.borders.push("aggregate");
+        } catch (e) { warn("borders_failed"); }
+      } else {
+        warn("borders_item_unavailable");
+      }
+    }
+    // 表头下边线（三线表的栏目线）：优先行级边框，失败退化为逐单元格下边框
+    if (plan.headerRows > 0 && plan.headerBottom) {
+      let ok = false;
+      const row = tableRowAt(t, plan.headerRows);
+      const rowBorder = row ? tableBorderItem(tableBordersOf(row), kernel.BORDER_INDEX.bottom) : null;
+      if (rowBorder) ok = tableBorderLineApply(rowBorder, plan.headerBottom);
+      if (!ok) {
+        for (let c = 1; c <= plan.colCount; c += 1) {
+          const cell = tableCellAt(t, plan.headerRows, c);
+          const cellBorder = cell ? tableBorderItem(tableBordersOf(cell), kernel.BORDER_INDEX.bottom) : null;
+          if (cellBorder && tableBorderLineApply(cellBorder, plan.headerBottom)) ok = true;
+        }
+      }
+      if (ok) report.applied.borders.push(`headerBottom:${plan.headerBottom.lineWidth}`);
+      else warn("header_bottom_border_failed");
+    }
+  }
+
+  function tableApplyLayout(t, plan, report, warn) {
+    if (plan.tableAlignValue != null) {
+      let ok = false;
+      try { t.Rows.Alignment = plan.tableAlignValue; ok = true; } catch (e) {}
+      if (!ok) { try { t.Range.ParagraphFormat.Alignment = plan.tableAlignValue; ok = true; } catch (e) {} }
+      if (ok) report.applied.tableAlign = plan.tableAlign; else warn("table_align_failed");
+    }
+    if (plan.autoFitValue != null) {
+      try { t.AutoFitBehavior(plan.autoFitValue); report.applied.autoFit = plan.autoFit; }
+      catch (e) { warn("autofit_failed"); }
+    }
+    if (plan.autoFit === "percent") {
+      let okCount = 0;
+      for (let c = 1; c <= plan.colCount; c += 1) {
+        try {
+          const col = t.Columns.Item(c);
+          col.PreferredWidthType = 2; // wdPreferredWidthPercent
+          col.PreferredWidth = plan.columnPercents[c - 1];
+          okCount += 1;
+        } catch (e) { warn("column_percent_failed"); break; }
+      }
+      if (okCount) report.applied.columnPercents = plan.columnPercents;
+    }
+  }
+
+  function tableApplyHeaderFormatting(t, plan, report, warn, allowCellOps) {
+    for (let r = 1; r <= plan.headerRows; r += 1) {
+      const row = tableRowAt(t, r);
+      if (!row) { warn(`header_row_missing:${r}`); continue; }
+      try {
+        const font = row.Range?.Font;
+        if (font) {
+          font.Bold = plan.header.bold ? 1 : 0;
+          if (plan.header.fontName) font.Name = plan.header.fontName;
+          if (plan.header.fontSize) font.Size = plan.header.fontSize;
+          report.applied.headerFormat = true;
+        }
+      } catch (e) { warn("header_font_failed"); }
+      if (plan.header.shading != null) {
+        if (tableSetRowShading(row, plan.header.shading)) report.applied.headerShading = plan.header.shadingHex;
+        else warn("header_shading_failed");
+      }
+      try {
+        row.HeadingFormat = plan.header.repeat ? -1 : 0;
+        if (plan.header.repeat) report.applied.repeatHeader = true;
+      } catch (e) { warn("repeat_header_failed"); }
+      try {
+        if (row.Range?.ParagraphFormat) row.Range.ParagraphFormat.KeepWithNext = plan.header.keepWithNext ? -1 : 0;
+      } catch (e) { warn("keep_with_next_failed"); }
+      if (!allowCellOps) continue;
+      for (let c = 1; c <= plan.colCount; c += 1) {
+        const cell = tableCellAt(t, r, c);
+        if (cell) tableSetCellAlign(cell, plan.header.align, plan.verticalAlignValue, report, warn);
+      }
+    }
+  }
+
+  function tableApplyBodyFormatting(t, plan, report, warn, allowCellOps) {
+    for (let r = plan.headerRows + 1; r <= plan.rowCount; r += 1) {
+      const row = tableRowAt(t, r);
+      if (!row) continue;
+      if (plan.body.fontName || plan.body.fontSize) {
+        try {
+          const font = row.Range?.Font;
+          if (font) {
+            if (plan.body.fontName) font.Name = plan.body.fontName;
+            if (plan.body.fontSize) font.Size = plan.body.fontSize;
+            report.applied.bodyFormat = true;
+          }
+        } catch (e) { warn("body_font_failed"); }
+      }
+      if (!allowCellOps) continue;
+      for (let c = 1; c <= plan.colCount; c += 1) {
+        const cell = tableCellAt(t, r, c);
+        if (cell) tableSetCellAlign(cell, plan.colAligns[c - 1] || "left", plan.verticalAlignValue, report, warn);
+      }
+    }
+  }
+
+  // 把 buildPlan 生成的计划落到 COM/JSAPI，返回实际应用的动作与警告（wps_format_table / wps_beautify_table 共用）
+  function applyTableFormatPlan(t, plan) {
+    const report = { applied: { borders: [], removedRows: [], cellsFormatted: 0 }, warnings: [] };
+    const warn = (msg) => {
+      if (!msg) return;
+      if (report.warnings.length < 30 && !report.warnings.includes(msg)) report.warnings.push(msg);
+    };
+    for (const w of plan.warnings) warn(w);
+
+    // 1) 去重表头：从后往前删，保证行号不漂移（重复行都在表头之后，不影响 1..headerRows）
+    for (const idx of plan.removeRows.slice().sort((a, b) => b - a)) {
+      try { t.Rows.Item(idx).Delete(); report.applied.removedRows.push(idx); }
+      catch (e) { warn(`remove_row_failed:${idx}`); }
+    }
+    // 2) 清旧样式/旧框线/旧表头底纹
+    if (plan.clearStyle) tableClearTableStyling(t, plan, report, warn);
+    // 3) 预设框线（含三线表的表头下边线）
+    tableApplyBorders(t, plan, report, warn);
+    // 4) 表格整体位置 / 自动列宽 / 百分比列宽
+    tableApplyLayout(t, plan, report, warn);
+    // 5) 行级：跨页断行控制 + 标题行重复（clearStyle 时顺带清掉正文行残留的 HeadingFormat）
+    for (let r = 1; r <= plan.rowCount; r += 1) {
+      const row = tableRowAt(t, r);
+      if (!row) continue;
+      try { row.AllowBreakAcrossPages = plan.allowBreakAcrossPages ? -1 : 0; }
+      catch (e) { warn("allow_break_across_pages_failed"); }
+      if (r > plan.headerRows && plan.clearStyle) {
+        try { row.HeadingFormat = 0; } catch (e) {}
+      }
+    }
+    // 6) 表头 / 正文格式（单元格级操作大表限流，避免 1 万+ 格卡顿）
+    const cellOps = plan.rowCount * plan.colCount;
+    const allowCellOps = cellOps <= 20000;
+    if (!allowCellOps) warn("too_many_cells_for_cell_formatting");
+    tableApplyHeaderFormatting(t, plan, report, warn, allowCellOps);
+    tableApplyBodyFormatting(t, plan, report, warn, allowCellOps);
+    return report;
+  }
+
+  // 读表格现有框线线宽（0 = 无框线；读不到返回 null）：供 AI 表格美化的本地检测器判断是否已有框线/三线表
+  function readTableBorderLines(t, headerRows) {
+    const borders = tableBordersOf(t);
+    if (!borders) return null;
+    const kernel = tableStyleKernel();
+    const out = {};
+    let readable = 0;
+    for (const edge of kernel.BORDER_EDGES) {
+      const border = tableBorderItem(borders, kernel.BORDER_INDEX[edge]);
+      if (!border) continue;
+      try {
+        const ls = Number(border.LineStyle) || 0;
+        out[edge] = ls > 0 ? (Number(border.LineWidth) || ls) : 0;
+        readable += 1;
+      } catch (e) {}
+    }
+    if (!readable) return null;
+    out.headerBottom = 0;
+    if (headerRows > 0) {
+      const readBottom = (owner) => {
+        const b = owner ? tableBorderItem(tableBordersOf(owner), kernel.BORDER_INDEX.bottom) : null;
+        if (!b) return 0;
+        try {
+          const ls = Number(b.LineStyle) || 0;
+          return ls > 0 ? (Number(b.LineWidth) || ls) : 0;
+        } catch (e) { return 0; }
+      };
+      // 表头行下边线：优先行级边框，读不到再看表头行首格下边框
+      out.headerBottom = readBottom(tableRowAt(t, headerRows));
+      if (!out.headerBottom) out.headerBottom = readBottom(tableCellAt(t, headerRows, 1));
+    }
+    return out;
+  }
+
+  // 表格现状（供 AI 表格美化摘要）：合并格数、现有框线、样式 id、标题行重复、行跨页
+  function readTableMeta(t, matrix, headerRows) {
+    const meta = { borderLines: readTableBorderLines(t, headerRows) };
+    try {
+      const total = matrix.rowCount * matrix.colCount;
+      const cellsCount = Number(t.Range?.Cells?.Count);
+      if (Number.isFinite(cellsCount) && cellsCount > 0) meta.mergedCells = Math.max(0, total - cellsCount);
+    } catch (e) {}
+    try {
+      const styleId = Number(t.Style);
+      if (Number.isFinite(styleId)) meta.styleId = styleId;
+    } catch (e) {}
+    try {
+      const row = tableRowAt(t, 1);
+      if (row) {
+        const hf = row.HeadingFormat;
+        if (hf === -1 || hf === 0 || hf === true || hf === false) meta.repeatHeader = hf === -1 || hf === true;
+        const ab = row.AllowBreakAcrossPages;
+        if (ab === -1 || ab === 0 || ab === true || ab === false) meta.allowBreakAcrossPages = ab === -1 || ab === true;
+      }
+    } catch (e) {}
+    return meta;
   }
 
   registry.registerTool({
@@ -2323,6 +2960,199 @@
   });
 
   registry.registerTool({
+    name: "wps_format_table",
+    hosts: ["wps"],
+    description: "对指定表格做确定性排版（不依赖模型）：preset 选样式（threeline 三线表 / grid 网格 / grid-bold 粗外框网格 / plain 无框线）；自动或显式设置表头行（加粗/底纹/居中/标题行重复/与下段同页）、按列内容类型自动对齐（数字右对齐、短文本居中、长文本左对齐、序号列居中）、统一字体、表格整体居中、自动列宽（window 适宽 / content 按内容 / percent 按内容长度分配百分比列宽）、行不跨页断开、去重表头。返回实际应用的动作与警告；dryRun=true 只返回排版计划不改文档。",
+    parameters: {
+      type: "object",
+      required: ["tableIndex"],
+      properties: {
+        tableIndex: { type: "integer", minimum: 1, description: "表格序号（1-based，先用 wps_list_tables 查）" },
+        preset: { type: "string", enum: ["threeline", "grid", "grid-bold", "plain"], description: "样式预设，默认 threeline（三线表）" },
+        headerRows: { type: "integer", minimum: 0, description: "表头行数；省略自动检测（首行像表头则为 1，否则 0）；传 0 表示无表头" },
+        headerBold: { type: "boolean", description: "表头加粗，默认 true" },
+        headerShading: { type: "string", description: "表头底纹色 #RRGGBB（如 #D9E2F3）；省略/空=不设" },
+        headerAlign: { type: "string", enum: ["left", "center", "right"], description: "表头水平对齐，默认 center" },
+        bodyAlign: { type: "string", enum: ["auto", "left", "center", "right"], description: "正文对齐，默认 auto（按列内容类型自动判断）" },
+        verticalAlign: { type: "string", enum: ["top", "center", "bottom"], description: "单元格垂直对齐，默认 center" },
+        repeatHeader: { type: "boolean", description: "表头行跨页重复（标题行重复），默认 true" },
+        keepHeaderWithNext: { type: "boolean", description: "表头与下段同页，默认 true" },
+        allowBreakAcrossPages: { type: "boolean", description: "允许行跨页断开，默认 false（一行不拆到两页）" },
+        autoFit: { type: "string", enum: ["none", "window", "content", "fixed", "percent"], description: "列宽：window 适宽 / content 按内容 / percent 按内容长度分配百分比列宽 / fixed 固定 / none 不动，默认 window" },
+        tableAlign: { type: "string", enum: ["left", "center", "right", "none"], description: "表格整体水平位置，默认 center" },
+        fontName: { type: "string", description: "表格统一字体（表头+正文），如 宋体" },
+        fontSize: { type: "number", description: "表格统一字号（磅），如 10.5" },
+        headerFontName: { type: "string", description: "仅表头字体（覆盖 fontName）" },
+        headerFontSize: { type: "number", description: "仅表头字号（覆盖 fontSize）" },
+        bodyFontName: { type: "string", description: "仅正文字体（覆盖 fontName）" },
+        bodyFontSize: { type: "number", description: "仅正文字号（覆盖 fontSize）" },
+        removeDuplicateHeader: { type: "boolean", description: "删除与上一行重复的手动重复表头行，默认 false" },
+        clearStyle: { type: "boolean", description: "先清除旧表格样式/框线/表头底纹再应用，默认 true" },
+        dryRun: { type: "boolean", description: "true 时只返回排版计划（plan），不改文档" }
+      }
+    },
+    handler: async (opts = {}) => {
+      if (opts.tableIndex == null) throw new Error("缺少 tableIndex。");
+      const document = await getActiveDocument();
+      const t = tableAt(document, opts.tableIndex);
+      const kernel = tableStyleKernel();
+      const matrix = readTableMatrix(t);
+      const plan = kernel.buildPlan({
+        rows: matrix.rows,
+        preset: opts.preset,
+        headerRows: opts.headerRows,
+        headerBold: opts.headerBold,
+        headerShading: opts.headerShading,
+        headerAlign: opts.headerAlign,
+        bodyAlign: opts.bodyAlign,
+        verticalAlign: opts.verticalAlign,
+        repeatHeader: opts.repeatHeader,
+        keepHeaderWithNext: opts.keepHeaderWithNext,
+        allowBreakAcrossPages: opts.allowBreakAcrossPages,
+        autoFit: opts.autoFit,
+        tableAlign: opts.tableAlign,
+        fontName: opts.fontName,
+        fontSize: opts.fontSize,
+        headerFontName: opts.headerFontName,
+        headerFontSize: opts.headerFontSize,
+        bodyFontName: opts.bodyFontName,
+        bodyFontSize: opts.bodyFontSize,
+        removeDuplicateHeader: opts.removeDuplicateHeader,
+        clearStyle: opts.clearStyle
+      });
+      if (matrix.warnings.length) plan.warnings.push(...matrix.warnings);
+      const text = kernel.summary(plan);
+      if (opts.dryRun) {
+        return { tableIndex: Number(opts.tableIndex), dryRun: true, plan, summary: text };
+      }
+
+      const report = applyTableFormatPlan(t, plan);
+      return {
+        tableIndex: Number(opts.tableIndex),
+        preset: plan.preset,
+        presetLabel: plan.presetLabel,
+        rows: plan.rowCount,
+        cols: plan.colCount,
+        headerRows: plan.headerRows,
+        removedRows: report.applied.removedRows,
+        applied: report.applied,
+        warnings: report.warnings,
+        summary: text
+      };
+    }
+  });
+
+  registry.registerTool({
+    name: "wps_beautify_table",
+    hosts: ["wps"],
+    description: "AI 表格美化：读取表格内容与现状（行列数、空表、表头/重复表头、列类型、合并格、现有框线），由插件自有模型推荐表格样式（threeline 三线表 / fullline 网格 / thickborder 粗外框网格 / noformat 无框线）与排版参数（表头行数、标题行跨页重复、行跨页断开、表头与下段同页、按列内容自动对齐、数字列判定阈值、去重表头），再用与 wps_format_table 相同的本地排版内核确定性执行。模型不可用或返回不合法时自动回退本地规则（三线表检测、重复表头、宽度溢出估算）。返回推荐结果、实际应用的动作与警告；dryRun=true 只返回推荐与排版计划不改文档。",
+    parameters: {
+      type: "object",
+      required: ["tableIndex"],
+      properties: {
+        tableIndex: { type: "integer", minimum: 1, description: "表格序号（1-based，先用 wps_list_tables 查）" },
+        requirement: { type: "string", description: "用户对样式的额外要求（如「学术论文风格」「适合打印」），可省略" },
+        styleDetail: { type: "string", enum: ["threeline", "fullline", "thickborder", "noformat"], description: "强制指定样式（跳过模型对样式的判断）：threeline 三线表 / fullline 网格 / thickborder 粗外框网格 / noformat 无框线；省略由模型推荐" },
+        useLlm: { type: "boolean", description: "是否让模型推荐，默认 true；false 时只用本地规则" },
+        dryRun: { type: "boolean", description: "true 时只返回推荐与排版计划（plan），不改文档" }
+      }
+    },
+    handler: async (opts = {}) => {
+      if (opts.tableIndex == null) throw new Error("缺少 tableIndex。");
+      const document = await getActiveDocument();
+      const t = tableAt(document, opts.tableIndex);
+      const kernel = tableStyleKernel();
+      const beautify = global.WpsAiTableBeautify;
+      if (!beautify || typeof beautify.buildSummary !== "function") throw new Error("AI 表格美化模块未加载（WpsAiTableBeautify）。");
+      const forcedStyle = opts.styleDetail ? beautify.normalizeStyleDetail(opts.styleDetail) : null;
+      if (opts.styleDetail && !forcedStyle) {
+        throw new Error(`styleDetail 无效：${opts.styleDetail}（可选 threeline / fullline / thickborder / noformat）`);
+      }
+      const matrix = readTableMatrix(t);
+      const prelim = beautify.buildSummary(matrix.rows);
+      const meta = readTableMeta(t, matrix, prelim.headerRows);
+      const summary = beautify.buildSummary(matrix.rows, meta);
+
+      if (summary.empty) {
+        return {
+          tableIndex: Number(opts.tableIndex),
+          skipped: true,
+          reason: "empty_table",
+          source: "local",
+          recommendation: beautify.localRecommend(summary),
+          summary: "表格为空，未做改动。",
+          warnings: matrix.warnings
+        };
+      }
+
+      // 1) 模型推荐（失败/不合法回退本地规则）
+      let rec = null;
+      let source = "local";
+      let llmError = null;
+      if (opts.useLlm !== false) {
+        const OpenAI = global.WpsAiOpenAI;
+        const messages = beautify.buildRecommendMessages(summary, { requirement: opts.requirement });
+        if (messages && typeof OpenAI?.chatCompletion === "function") {
+          try {
+            const model = OpenAI.getActiveModel?.() || OpenAI.getDefaultModel?.();
+            const raw = await OpenAI.chatCompletion({ model, messages, temperature: 0.1 });
+            const parsed = beautify.parseRecommendResponse(raw);
+            const normalized = beautify.normalizeRecommendation(parsed, summary);
+            if (normalized) { rec = normalized; source = "llm"; }
+            else llmError = "invalid_response";
+          } catch (e) {
+            llmError = String(e?.message || e).slice(0, 160);
+          }
+        } else {
+          llmError = "llm_unavailable";
+        }
+      }
+      if (!rec) rec = beautify.localRecommend(summary);
+      if (forcedStyle) {
+        rec = Object.assign({}, rec, {
+          style_detail: forcedStyle,
+          style_label: beautify.STYLE_LABELS[forcedStyle],
+          preset: beautify.PRESET_BY_STYLE[forcedStyle]
+        });
+      }
+
+      // 2) 推荐 → 排版计划 → 落文档
+      const plan = kernel.buildPlan(Object.assign({ rows: matrix.rows }, beautify.recommendationToPlanOptions(rec)));
+      if (matrix.warnings.length) plan.warnings.push(...matrix.warnings);
+      const text = kernel.summary(plan);
+      if (opts.dryRun) {
+        return {
+          tableIndex: Number(opts.tableIndex),
+          dryRun: true,
+          source,
+          llmError,
+          recommendation: rec,
+          plan,
+          summary: text,
+          warnings: plan.warnings.slice()
+        };
+      }
+
+      const report = applyTableFormatPlan(t, plan);
+      return {
+        tableIndex: Number(opts.tableIndex),
+        source,
+        llmError,
+        recommendation: rec,
+        preset: plan.preset,
+        presetLabel: plan.presetLabel,
+        rows: plan.rowCount,
+        cols: plan.colCount,
+        headerRows: plan.headerRows,
+        removedRows: report.applied.removedRows,
+        applied: report.applied,
+        warnings: report.warnings,
+        summary: text
+      };
+    }
+  });
+
+  registry.registerTool({
     name: "wps_goto_bookmark",
     hosts: ["wps"],
     description: "跳转到指定书签的位置。",
@@ -2339,6 +3169,489 @@
       if (!bm) throw new Error(`书签不存在：${name}`);
       bm.Select();
       return { gone: name };
+    }
+  });
+
+  // ---- 批量工具（把数十轮逐项调用压成 1 轮） ----
+
+  function _writerHexToBgr(hex) {
+    const s = String(hex || "").trim();
+    const fromTheme = global.WpsAiTableThemes?.colorToBgr?.(s);
+    if (Number.isFinite(fromTheme)) return fromTheme;
+    const m = s.match(/^#([0-9a-f]{6})$/i);
+    if (!m) return null;
+    const v = parseInt(m[1], 16);
+    return ((v >> 16) & 255) + (((v >> 8) & 255) << 8) + ((v & 255) << 16);
+  }
+
+  function _applySpecToParagraph(para, targetRange, spec) {
+    const WD_ALIGN = { left: 0, center: 1, right: 2, justify: 3, distribute: 4 };
+    const WD_LS = { single: 0, oneAndHalf: 1, double: 2, atLeast: 3, exactly: 4, multiple: 5 };
+    if (spec.style && para) {
+      try { para.Style = spec.style; } catch (e) {
+        try { targetRange.Style = spec.style; } catch (_) {}
+      }
+    }
+    const font = targetRange?.Font;
+    if (font) {
+      if (spec.fontName) {
+        try { font.Name = spec.fontName; } catch (e) {}
+        try { font.NameFarEast = spec.fontName; } catch (e) {}
+      }
+      if (spec.fontSize != null && Number.isFinite(Number(spec.fontSize))) { try { font.Size = Number(spec.fontSize); } catch (e) {} }
+      if (typeof spec.bold === "boolean") { try { font.Bold = spec.bold ? -1 : 0; } catch (e) {} }
+      if (typeof spec.italic === "boolean") { try { font.Italic = spec.italic ? -1 : 0; } catch (e) {} }
+      if (spec.color) {
+        const bgr = _writerHexToBgr(spec.color);
+        if (bgr != null) { try { font.Color = bgr; } catch (e) {} }
+      }
+    }
+    const pf = targetRange?.ParagraphFormat || para?.Format;
+    if (pf) {
+      const ak = spec.alignment || spec.align;
+      if (ak && WD_ALIGN[ak] != null) { try { pf.Alignment = WD_ALIGN[ak]; } catch (e) {} }
+      if (spec.leftIndent != null && Number.isFinite(Number(spec.leftIndent))) { try { pf.LeftIndent = Number(spec.leftIndent); } catch (e) {} }
+      if (spec.rightIndent != null && Number.isFinite(Number(spec.rightIndent))) { try { pf.RightIndent = Number(spec.rightIndent); } catch (e) {} }
+      if (spec.firstLineIndent != null && Number.isFinite(Number(spec.firstLineIndent))) { try { pf.FirstLineIndent = Number(spec.firstLineIndent); } catch (e) {} }
+      if (spec.spaceBefore != null && Number.isFinite(Number(spec.spaceBefore))) { try { pf.SpaceBefore = Number(spec.spaceBefore); } catch (e) {} }
+      if (spec.spaceAfter != null && Number.isFinite(Number(spec.spaceAfter))) { try { pf.SpaceAfter = Number(spec.spaceAfter); } catch (e) {} }
+      if (spec.lineSpacingRule && WD_LS[spec.lineSpacingRule] != null) { try { pf.LineSpacingRule = WD_LS[spec.lineSpacingRule]; } catch (e) {} }
+      if (spec.lineSpacing != null && Number.isFinite(Number(spec.lineSpacing))) { try { pf.LineSpacing = Number(spec.lineSpacing); } catch (e) {} }
+      if (spec.outlineLevel != null && Number.isFinite(Number(spec.outlineLevel))) {
+        const ol = Math.max(1, Math.min(10, Math.round(Number(spec.outlineLevel))));
+        try { pf.OutlineLevel = ol; } catch (e) {}
+      }
+    }
+  }
+
+  registry.registerTool({
+    name: "wps_batch_replace",
+    hosts: ["wps"],
+    description: "批量全局查找替换（一次执行多组 find→replace，适合术语统一、章节编号、标点/错别字批量修正）。dryRun=true 时仅统计将命中的规则而不改文档。",
+    parameters: {
+      type: "object",
+      required: ["items"],
+      properties: {
+        items: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["find", "replace"],
+            properties: {
+              find: { type: "string" },
+              replace: { type: "string" },
+              matchCase: { type: "boolean" }
+            }
+          }
+        },
+        matchCase: { type: "boolean", default: false },
+        dryRun: { type: "boolean", default: false }
+      }
+    },
+    handler: async ({ items, matchCase = false, dryRun = false } = {}) => {
+      const list = Array.isArray(items) ? items : [];
+      if (!list.length) throw new Error("items 不能为空。");
+      if (list.length > 200) throw new Error("单次最多 200 组替换规则。");
+      const document = await getActiveDocument();
+      const bodyText = dryRun ? String(document?.Content?.Text || "") : "";
+      const results = [];
+      let matchedCount = 0;
+      const errors = [];
+      for (let i = 0; i < list.length; i += 1) {
+        const it = list[i] || {};
+        const find = String(it.find ?? "");
+        const replace = String(it.replace ?? "");
+        if (!find) { errors.push({ i, error: "find 不能为空" }); continue; }
+        const mc = typeof it.matchCase === "boolean" ? it.matchCase : !!matchCase;
+        if (dryRun) {
+          const hay = mc ? bodyText : bodyText.toLowerCase();
+          const needle = mc ? find : find.toLowerCase();
+          let count = 0, pos = 0;
+          while ((pos = hay.indexOf(needle, pos)) !== -1) { count += 1; pos += needle.length; }
+          if (count > 0) matchedCount += 1;
+          results.push({ find, replace, estimatedHits: count });
+          continue;
+        }
+        try {
+          const finder = document.Content.Find;
+          finder.Text = find;
+          finder.Replacement.Text = replace;
+          finder.MatchCase = mc;
+          const ok = finder.Execute(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, 2);
+          if (ok) matchedCount += 1;
+          results.push({ find, replace, matched: !!ok });
+        } catch (e) {
+          errors.push({ i, find, error: String(e?.message || e) });
+        }
+      }
+      return { total: list.length, matched: matchedCount, failed: errors.length, dryRun, results, ...(errors.length ? { errors } : {}) };
+    }
+  });
+
+  registry.registerTool({
+    name: "wps_batch_add_comments",
+    hosts: ["wps"],
+    description: "批量添加 Word 批注（适合校对、合规审查一次性打完多条批注）。每条支持按 paragraphIndex（1-based 段落序号）或 searchText（查找首个匹配片段）定位。",
+    parameters: {
+      type: "object",
+      required: ["items"],
+      properties: {
+        items: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["text"],
+            properties: {
+              text: { type: "string", description: "批注内容" },
+              paragraphIndex: { type: "integer", minimum: 1 },
+              searchText: { type: "string" }
+            }
+          }
+        }
+      }
+    },
+    handler: async ({ items } = {}) => {
+      const list = Array.isArray(items) ? items : [];
+      if (!list.length) throw new Error("items 不能为空。");
+      if (list.length > 100) throw new Error("单次最多添加 100 条批注。");
+      const document = await getActiveDocument();
+      const totalParas = Number(document?.Paragraphs?.Count) || 0;
+      let added = 0;
+      const errors = [];
+      for (let i = 0; i < list.length; i += 1) {
+        const it = list[i] || {};
+        const text = String(it.text || "").trim();
+        if (!text) { errors.push({ i, error: "批注 text 不能为空" }); continue; }
+        try {
+          let targetRange = null;
+          if (it.paragraphIndex != null) {
+            const idx = Number(it.paragraphIndex);
+            if (!Number.isInteger(idx) || idx < 1 || (totalParas > 0 && idx > totalParas)) {
+              throw new Error(`段落索引越界: ${it.paragraphIndex}`);
+            }
+            const p = document.Paragraphs.Item(idx);
+            targetRange = typeof p?.Range === "function" ? p.Range() : p?.Range;
+          } else if (it.searchText) {
+            const fullText = String(document.Content?.Text || "");
+            const pos = fullText.indexOf(String(it.searchText));
+            if (pos < 0) throw new Error(`未找到文本: ${it.searchText}`);
+            targetRange = document.Range(pos, pos + String(it.searchText).length);
+          } else {
+            throw new Error("需提供 paragraphIndex 或 searchText");
+          }
+          document.Comments.Add(targetRange, text);
+          added += 1;
+        } catch (e) {
+          errors.push({ i, error: String(e?.message || e) });
+        }
+      }
+      return { total: list.length, added, failed: errors.length, ...(errors.length ? { errors } : {}) };
+    }
+  });
+
+  registry.registerTool({
+    name: "wps_batch_format_tables",
+    hosts: ["wps"],
+    description: "批量排版文档中的多张表格（省略 tableIndices 表示全部表格）。复用 wps_format_table 确定性排版内核，一次把全篇表格排成三线表/网格/粗外框/无框线。",
+    parameters: {
+      type: "object",
+      properties: {
+        tableIndices: { type: "array", items: { type: "integer", minimum: 1 }, description: "目标表格序号（1-based），省略则处理全部表格" },
+        preset: { type: "string", enum: ["threeline", "grid", "grid-bold", "plain"], default: "threeline" },
+        headerRows: { type: "integer", minimum: 0 },
+        autoAlign: { type: "boolean", default: true },
+        repeatHeader: { type: "boolean", default: true },
+        autoFit: { type: "string", enum: ["window", "content", "percent"] },
+        removeDuplicateHeader: { type: "boolean", default: false },
+        fontName: { type: "string" },
+        fontSize: { type: "number" },
+        dryRun: { type: "boolean", default: false }
+      }
+    },
+    handler: async (opts = {}) => {
+      const kernel = global.WpsAiTableStyle;
+      if (!kernel?.buildPlan) throw new Error("表格排版内核未加载。");
+      const document = await getActiveDocument();
+      const count = Number(document?.Tables?.Count) || 0;
+      if (!count) throw new Error("当前文档没有表格。");
+      const indices = Array.isArray(opts.tableIndices) && opts.tableIndices.length
+        ? opts.tableIndices.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 1 && n <= count)
+        : Array.from({ length: count }, (_, i) => i + 1);
+      if (!indices.length) throw new Error("没有有效的目标表格序号。");
+      let formatted = 0;
+      const errors = [];
+      const summaries = [];
+      for (const idx of indices) {
+        try {
+          const t = document.Tables.Item(idx);
+          const matrix = readTableMatrix(t);
+          if (!matrix.rows || !matrix.cols) continue;
+          const plan = kernel.buildPlan(matrix.cells, {
+            preset: opts.preset || "threeline",
+            headerRows: opts.headerRows,
+            autoAlign: opts.autoAlign,
+            repeatHeader: opts.repeatHeader,
+            autoFit: opts.autoFit,
+            removeDuplicateHeader: opts.removeDuplicateHeader,
+            fontName: opts.fontName,
+            fontSize: opts.fontSize
+          });
+          if (!opts.dryRun) applyTableFormatPlan(t, plan);
+          summaries.push({ tableIndex: idx, preset: plan.preset, rows: plan.rowCount, cols: plan.colCount, summary: kernel.summary(plan) });
+          formatted += 1;
+        } catch (e) {
+          errors.push({ tableIndex: idx, error: String(e?.message || e) });
+        }
+      }
+      return { total: indices.length, formatted, failed: errors.length, dryRun: !!opts.dryRun, summaries, ...(errors.length ? { errors } : {}) };
+    }
+  });
+
+  registry.registerTool({
+    name: "wps_batch_delete_paragraphs",
+    hosts: ["wps"],
+    description: "批量安全删除段落（内部自动倒序删除防止序号偏移）。支持传入 indices（1-based 段落序号数组）或 deleteEmpty=true 一键清理全文多余空段；dryRun=true 只预览不删除。",
+    parameters: {
+      type: "object",
+      properties: {
+        indices: { type: "array", items: { type: "integer", minimum: 1 } },
+        deleteEmpty: { type: "boolean", default: false },
+        dryRun: { type: "boolean", default: false }
+      }
+    },
+    handler: async ({ indices, deleteEmpty = false, dryRun = false } = {}) => {
+      const document = await getActiveDocument();
+      const total = Number(document?.Paragraphs?.Count) || 0;
+      if (!total) return { total: 0, deleted: 0, dryRun, targets: [] };
+      const targetSet = new Set();
+      if (Array.isArray(indices)) {
+        for (const n of indices) {
+          const idx = Number(n);
+          if (Number.isInteger(idx) && idx >= 1 && idx <= total) targetSet.add(idx);
+        }
+      }
+      if (deleteEmpty) {
+        for (let i = 1; i <= total; i += 1) {
+          try {
+            const p = document.Paragraphs.Item(i);
+            const r = typeof p?.Range === "function" ? p.Range() : p?.Range;
+            const txt = String(r?.Text || "").replace(/[\r\n\x07\s\u00a0]+/g, "");
+            if (!txt) targetSet.add(i);
+          } catch (e) {}
+        }
+      }
+      const sorted = Array.from(targetSet).sort((a, b) => b - a); // 倒序防偏移
+      if (dryRun) return { total: sorted.length, deleted: 0, dryRun: true, targets: sorted.slice().reverse() };
+      let deleted = 0;
+      const errors = [];
+      for (const idx of sorted) {
+        try {
+          const p = document.Paragraphs.Item(idx);
+          const r = typeof p?.Range === "function" ? p.Range() : p?.Range;
+          r.Delete();
+          deleted += 1;
+        } catch (e) {
+          errors.push({ index: idx, error: String(e?.message || e) });
+        }
+      }
+      return { total: sorted.length, deleted, failed: errors.length, dryRun: false, ...(errors.length ? { errors } : {}) };
+    }
+  });
+
+  registry.registerTool({
+    name: "wps_batch_apply_style_by_pattern",
+    hosts: ["wps"],
+    description: "按正则表达式匹配段落并批量套用样式/大纲级别/字体/颜色/对齐/缩进（例如把匹配 `^\\d+\\.\\s` 的 30 个一级标题一次设为标题 1 + 黑体 + 加粗，匹配 `^\\d+\\.\\d+` 设为二级标题）。dryRun=true 仅预览命中段落。",
+    parameters: {
+      type: "object",
+      required: ["rules"],
+      properties: {
+        rules: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["pattern"],
+            properties: {
+              pattern: { type: "string", description: "JS 正则表达式（如 ^\\d+\\.\\s）" },
+              flags: { type: "string", description: "正则 flags，如 i" },
+              maxLen: { type: "integer", description: "可选：仅匹配去空白后长度不超过该值的段落，防止误伤长正文" },
+              style: { type: "string" },
+              outlineLevel: { type: "integer", minimum: 1, maximum: 10 },
+              fontName: { type: "string" },
+              fontSize: { type: "number" },
+              bold: { type: "boolean" },
+              italic: { type: "boolean" },
+              color: { type: "string" },
+              alignment: { type: "string", enum: ["left", "center", "right", "justify", "distribute"] },
+              leftIndent: { type: "number" },
+              firstLineIndent: { type: "number" },
+              spaceBefore: { type: "number" },
+              spaceAfter: { type: "number" },
+              lineSpacing: { type: "number" },
+              lineSpacingRule: { type: "string", enum: ["single", "oneAndHalf", "double", "atLeast", "exactly", "multiple"] }
+            }
+          }
+        },
+        dryRun: { type: "boolean", default: false }
+      }
+    },
+    handler: async ({ rules, dryRun = false } = {}) => {
+      const list = Array.isArray(rules) ? rules : [];
+      if (!list.length) throw new Error("rules 不能为空。");
+      const compiled = list.map((r, i) => {
+        if (!r || !r.pattern) throw new Error(`第 ${i + 1} 条规则缺少 pattern`);
+        return { raw: r, re: new RegExp(String(r.pattern), String(r.flags || "")) };
+      });
+      const document = await getActiveDocument();
+      const total = Number(document?.Paragraphs?.Count) || 0;
+      const stats = compiled.map((c) => ({ pattern: c.raw.pattern, matched: 0, sample: [] }));
+      let updated = 0;
+      for (let i = 1; i <= total; i += 1) {
+        let p = null, r = null, text = "";
+        try {
+          p = document.Paragraphs.Item(i);
+          r = typeof p?.Range === "function" ? p.Range() : p?.Range;
+          text = String(r?.Text || "").replace(/[\r\n]+$/, "").trim();
+        } catch (e) { continue; }
+        if (!text) continue;
+        for (let ri = 0; ri < compiled.length; ri += 1) {
+          const { raw, re } = compiled[ri];
+          if (raw.maxLen && text.length > Number(raw.maxLen)) continue;
+          if (!re.test(text)) continue;
+          stats[ri].matched += 1;
+          if (stats[ri].sample.length < 3) stats[ri].sample.push({ index: i, text: text.slice(0, 40) });
+          if (!dryRun) _applySpecToParagraph(p, r, raw);
+          updated += 1;
+          break; // 每段命中第一条匹配规则即停止
+        }
+      }
+      return { totalParagraphs: total, updated, dryRun, stats };
+    }
+  });
+
+  registry.registerTool({
+    name: "wps_batch_add_bookmarks",
+    hosts: ["wps"],
+    description: "批量添加命名书签（按 paragraphIndex 或 searchText 定位）。",
+    parameters: {
+      type: "object",
+      required: ["items"],
+      properties: {
+        items: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["name"],
+            properties: {
+              name: { type: "string" },
+              paragraphIndex: { type: "integer", minimum: 1 },
+              searchText: { type: "string" }
+            }
+          }
+        }
+      }
+    },
+    handler: async ({ items } = {}) => {
+      const list = Array.isArray(items) ? items : [];
+      if (!list.length) throw new Error("items 不能为空。");
+      if (list.length > 100) throw new Error("单次最多添加 100 个书签。");
+      const document = await getActiveDocument();
+      const totalParas = Number(document?.Paragraphs?.Count) || 0;
+      let added = 0;
+      const errors = [];
+      for (let i = 0; i < list.length; i += 1) {
+        const it = list[i] || {};
+        const name = String(it.name || "").trim();
+        if (!name) { errors.push({ i, error: "书签名 name 不能为空" }); continue; }
+        try {
+          let targetRange = null;
+          if (it.paragraphIndex != null) {
+            const idx = Number(it.paragraphIndex);
+            if (!Number.isInteger(idx) || idx < 1 || (totalParas > 0 && idx > totalParas)) {
+              throw new Error(`段落索引越界: ${it.paragraphIndex}`);
+            }
+            const p = document.Paragraphs.Item(idx);
+            targetRange = typeof p?.Range === "function" ? p.Range() : p?.Range;
+          } else if (it.searchText) {
+            const fullText = String(document.Content?.Text || "");
+            const pos = fullText.indexOf(String(it.searchText));
+            if (pos < 0) throw new Error(`未找到文本: ${it.searchText}`);
+            targetRange = document.Range(pos, pos + String(it.searchText).length);
+          } else {
+            throw new Error("需提供 paragraphIndex 或 searchText");
+          }
+          document.Bookmarks.Add(name, targetRange);
+          added += 1;
+        } catch (e) {
+          errors.push({ i, name, error: String(e?.message || e) });
+        }
+      }
+      return { total: list.length, added, failed: errors.length, ...(errors.length ? { errors } : {}) };
+    }
+  });
+
+  registry.registerTool({
+    name: "wps_rebuild_toc",
+    hosts: ["wps"],
+    description: "一键重建目录：可先清理旧的手工目录段落（传 removeStartIndex/removeEndIndex），再移除旧 TOC 域并在指定位置（insertAtIndex，默认文首第 1 段前）生成新目录并刷新页码。levels 默认 3。",
+    parameters: {
+      type: "object",
+      properties: {
+        removeStartIndex: { type: "integer", minimum: 1, description: "可选：待清理旧手工目录起始段号（1-based）" },
+        removeEndIndex: { type: "integer", minimum: 1, description: "可选：待清理旧手工目录结束段号（1-based，含）" },
+        insertAtIndex: { type: "integer", minimum: 1, default: 1, description: "插入新目录的段落位置（1-based）" },
+        levels: { type: "integer", minimum: 1, maximum: 9, default: 3 },
+        title: { type: "string", description: "可选：目录上方标题，如「目录」" },
+        useOutlineLevels: { type: "boolean", default: true }
+      }
+    },
+    handler: async ({ removeStartIndex, removeEndIndex, insertAtIndex = 1, levels = 3, title, useOutlineLevels = true } = {}) => {
+      const document = await getActiveDocument();
+      let removedManual = 0;
+      let removedFields = 0;
+      try {
+        const tocs = document.TablesOfContents;
+        const n = Number(tocs?.Count) || 0;
+        for (let i = n; i >= 1; i -= 1) {
+          try { tocs.Item(i).Delete(); removedFields += 1; } catch (e) {}
+        }
+      } catch (e) {}
+      if (removeStartIndex != null && removeEndIndex != null) {
+        const s = Math.max(1, Math.min(Number(removeStartIndex), Number(removeEndIndex)));
+        const e = Math.max(Number(removeStartIndex), Number(removeEndIndex));
+        const total = Number(document?.Paragraphs?.Count) || 0;
+        for (let idx = Math.min(e, total); idx >= s; idx -= 1) {
+          try {
+            const p = document.Paragraphs.Item(idx);
+            const r = typeof p?.Range === "function" ? p.Range() : p?.Range;
+            r.Delete();
+            removedManual += 1;
+          } catch (err) {}
+        }
+      }
+      const totalAfter = Number(document?.Paragraphs?.Count) || 1;
+      const targetIdx = Math.max(1, Math.min(totalAfter, Number(insertAtIndex) || 1));
+      const p0 = document.Paragraphs.Item(targetIdx);
+      const r0 = typeof p0?.Range === "function" ? p0.Range() : p0?.Range;
+      const insertPos = Math.max(0, Number(r0?.Start) || 0);
+      let insertRange = typeof document.Range === "function" ? document.Range(insertPos, insertPos) : r0;
+      if (title) {
+        try {
+          insertRange.Text = String(title) + "\r";
+          const afterPos = insertPos + String(title).length + 1;
+          insertRange = typeof document.Range === "function" ? document.Range(afterPos, afterPos) : insertRange;
+        } catch (e) {}
+      }
+      let tocCreated = false;
+      let tocError = null;
+      try {
+        document.TablesOfContents.Add(insertRange, !!useOutlineLevels, 1, Math.max(1, Math.min(9, Number(levels) || 3)));
+        tocCreated = true;
+        try { document.TablesOfContents.Item(1).Update(); } catch (e) {}
+      } catch (e) {
+        tocError = String(e?.message || e);
+      }
+      return { removedManual, removedFields, tocCreated, levels, ...(tocError ? { warning: `目录域生成受限: ${tocError}` } : {}) };
     }
   });
 })(window);

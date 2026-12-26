@@ -1,4 +1,4 @@
-export const VERSION = '1.4.8'
+export const VERSION = '1.4.9'
 export const RELEASE_PAGE = 'https://github.com/lewis-hui1202/WPS-AI/releases'
 export const REPO_URL = 'https://github.com/lewis-hui1202/WPS-AI'
 export const MANIFEST_URL = 'https://llteac-file.oss-cn-hangzhou.aliyuncs.com/wps-ai/manifest.json'

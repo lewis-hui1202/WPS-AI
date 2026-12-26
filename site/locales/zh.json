@@ -4,49 +4,50 @@
     "download": "下载",
     "docs": "文档",
     "changelog": "更新日志",
-    "github": "GitHub 开源",
-    "brand_sub": "WPS Office AI 助手"
+    "github": "GitHub",
+    "brand_sub": "WPS AI 助手"
   },
   "footer": {
-    "copy": "© {year} 文小舟 · 由 Claude vibe coding 完成"
+    "copy": "© {year} 文小舟，通过 vibe coding 构建",
+    "stats": "站点统计"
   },
   "index": {
-    "rename_notice": "品牌更名提醒：为避免与 WPS 官方插件名称混淆，本插件已由“灵犀AI”更名为“文小舟”。",
+    "rename_notice": "原名「灵犀AI」，现已更名为「文小舟」。",
     "badge_released": "v{version} · 已发布",
     "head_title": "文小舟 · WPS Office 多宿主 AI 助手",
-    "h1_1": "为 WPS Office 而生的",
-    "h1_2": "AI 助手插件",
-    "lead": "一个 TaskPane 同时跑在 WPS 文字 / 表格 / 演示 / PDF 四端，挂多家大模型（Codex / OpenAI / Anthropic / Gemini / Azure / OpenAI 兼容，共 15 家预设）+ MCP 双向，AI 通过 149 个工具直接读写文档 —— 条件格式、图表、批注审阅、PPT 生成、PDF 翻译，对话里一句话搞定。",
-    "btn_download": "前往下载",
+    "h1_1": "让 AI 直接读写你的 WPS 文档",
+    "h1_2": "",
+    "lead": "一个侧边栏覆盖文字、表格、演示与 PDF，连接 15 家主流大模型与 MCP，一句话完成排版、图表、汇报与翻译。",
+    "btn_download": "立即下载",
     "alt_link_prefix": "更多版本：",
     "alt_link_github": "GitHub Releases",
     "window_title": "WPS 文字 · 文小舟",
     "msg_user": "把这段总结成 3 个要点",
     "msg_ai_name": "文小舟",
-    "msg_ai_status": "已读取选区，正在调用 {tool} 工具直接写回文档…",
-    "composer_placeholder": "问点什么 / {'@'} 选择上下文",
-    "features_title": "核心能力",
+    "msg_ai_status": "已读取选区，正在调用 {tool} 写回文档",
+    "composer_placeholder": "输入指令，或用 {'@'} 引用文档上下文",
+    "features_title": "专为 WPS 办公流打造的 AI 协作",
     "features": [
-      { "title": "四端通用 TaskPane", "desc": "文字 / 表格 / 演示 / PDF 共用同一面板，设置与 PPT 风格预设独立成 WPS dialog 窗口。" },
-      { "title": "多协议 · 多家 AI 同挂", "desc": "Codex / Anthropic / Gemini 原生 / Azure OpenAI / 通用 OpenAI Responses + OpenAI 兼容共 15 家预设，还能通过 MCP 双向连外部工具，按 provider 分组下拉随时切。" },
-      { "title": "149 个工具直写文档", "desc": "从读写文字到条件格式 / 数据验证 / 图表 / 智能表 / 迷你图、批注读写与修订审阅、段落排版 / 页眉页脚 / 页面设置、动画 / SmartArt、导出 PDF / 另存 / 打印，AI 用工具直接操作。" },
-      { "title": "多模态 + 实时思考", "desc": "图像、PDF 当多模态附件；思考(reasoning)按到达顺序实时回显，按 provider 自动映射参数。" },
-      { "title": "PPT 主题与图表", "desc": "50+ 套设计色板 + 17 套 HTML 布局，AI 直接生成 / 改写主题、图表与版式，可视化编辑器拖拽微调。" },
-      { "title": "开箱即用 · 跨平台", "desc": "安装包内置便携 Node 运行时，跨 Windows / macOS / Linux，覆盖银河麒麟、统信 UOS 等国产系统。" }
+      { "title": "四端共用一个侧边栏", "desc": "文字、表格、演示与 PDF 共用同一套对话面板，设置与主题独立弹窗管理，无需在工具间反复切换。" },
+      { "title": "主流模型自由切换", "desc": "原生兼容 Codex、OpenAI、Anthropic、Gemini 与 Azure 共 15 家预设，支持 7 路生图渠道与 MCP 双向扩展。" },
+      { "title": "全套工具直接操作文档", "desc": "内置 200 个可调用工具（文字 62 / 表格 62 / 演示 55 / PDF 6 / 通用 15），覆盖排版、图表、修订与导出。" },
+      { "title": "多模态附件与实时思考", "desc": "支持附带图片与 PDF 上下文，推理过程按到达顺序实时显示，并按供应商自动适配参数。" },
+      { "title": "演示主题与可视化编辑", "desc": "提供 46 套设计风格预设与 17 套 HTML 版式，AI 生成主题与图表后可拖拽微调每个元素。" },
+      { "title": "内置运行时，全平台即装即用", "desc": "安装包自带便携 Node 运行时，覆盖 Windows、macOS、Linux 以及银河麒麟和统信 UOS。" }
     ],
     "community": {
-      "title": "遇到问题？加入粉丝群反馈",
-      "lead": "扫右侧二维码关注公众号，回复“ai”即可获取粉丝群链接，和其他用户一起交流、反馈 Bug。",
-      "step1": "微信扫描右侧二维码，关注公众号",
-      "step2": "在公众号对话框回复“ai”",
-      "step3": "获取粉丝群链接，进群反馈问题 & 交流",
+      "title": "遇到问题？加入用户交流群",
+      "lead": "微信扫码关注公众号，回复“ai”获取进群方式，和其他用户交流用法或反馈问题。",
+      "step1": "微信扫描二维码关注公众号",
+      "step2": "在对话框回复“ai”",
+      "step3": "获取粉丝群链接并加入交流",
       "qr_label": "微信扫码关注公众号"
     },
     "stats": [
-      { "num": "4", "label": "宿主全覆盖", "sub": "文字 / 表格 / 演示 / PDF" },
-      { "num": "15+", "label": "AI 供应商预设", "sub": "Codex / Claude / Gemini / Azure / DeepSeek…" },
-      { "num": "149", "label": "可调用工具", "sub": "读写 / 格式 / 图表 / 审阅 / 导出…" },
-      { "num": "100%", "label": "AI vibe coding", "sub": "by Claude · 零手敲代码" }
+      { "num": "4", "label": "办公宿主全覆盖", "sub": "文字、表格、演示、PDF" },
+      { "num": "15", "label": "大模型供应商预设", "sub": "另含 7 路生图渠道与双向 MCP" },
+      { "num": "200", "label": "可直接调用工具", "sub": "文字 62 · 表格 62 · 演示 55 · PDF 6 · 通用 15" },
+      { "num": "100%", "label": "vibe coding", "sub": "全流程 AI 协作构建" }
     ]
   },
   "download": {
@@ -236,6 +237,7 @@
       {
         "version": "1.4.8",
         "date": "2026-10-29",
+        "tag": "latest",
         "rename_fixes": [
           "修复 WPS 高版本兼容性问题。",
           "修复 Gemini 模型兼容性问题。",
@@ -254,7 +256,6 @@
       {
         "version": "1.4.7",
         "date": "2026-08-07",
-        "tag": "latest",
         "summary": "多协议供应商大扩充（Google Gemini 原生 / Azure OpenAI / 通用 OpenAI Responses，加上 OpenAI 兼容共 15 家预设）、MCP 双向（既做 Server 暴露 WPS 工具给外部 agent，也做 Client 连接外部 MCP 服务）、思考实时回显，以及一次性补齐 49 个宿主工具（条件格式 / 数据验证 / 图表 / 迷你图 / 智能表 / 批注读写 / 修订审阅 / 段落排版 / 页眉页脚 / 页面设置 / 动画 / SmartArt / 导出 PDF / 另存 / 打印等），宿主工具总数达 149。",
         "sections": [
           {
@@ -538,9 +539,9 @@
       }
     ],
     "sections": {
-      "features": "🌟 新特性",
-      "fixes": "🐛 问题修复",
-      "chores": "🔧 优化与杂项"
+      "features": "新特性",
+      "fixes": "问题修复",
+      "chores": "优化与杂项"
     }
   }
 }

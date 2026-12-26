@@ -26,7 +26,8 @@ function loadOpenAIProvider(fetchImpl = async () => ({ ok: true, json: async () 
       fetch: fetchImpl
     },
     fetch: fetchImpl,
-    console
+    console,
+    setTimeout
   };
   vm.createContext(sandbox);
   const code = fs.readFileSync(path.join(__dirname, "..", "js", "providers", "openai.js"), "utf8");
@@ -125,14 +126,7 @@ test("runWithTools normalizes empty assistant tool-call content for Ollama", asy
     async (_url, options) => {
       call += 1;
       bodies.push(JSON.parse(options.body));
-      if (call === 1) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({ choices: [{ message: { content: '{"requiresTools":false,"requiresSpreadsheetRead":false,"requiredTools":[]}' } }] })
-        };
-      }
-      if (call === 2) return { ok: true, status: 200, idx: 1 };
+      if (call === 1) return { ok: true, status: 200, idx: 1 };
       return {
         ok: false,
         status: 400,
@@ -177,8 +171,8 @@ test("runWithTools normalizes empty assistant tool-call content for Ollama", asy
     /stop after second body capture/
   );
 
-  assert.equal(bodies.length, 4);
-  for (const body of bodies.slice(2)) {
+  assert.equal(bodies.length, 3);
+  for (const body of bodies.slice(1)) {
     const assistantWithToolCall = body.messages.find((m) => m.role === "assistant" && m.tool_calls);
     assert.ok(assistantWithToolCall);
     assert.equal(assistantWithToolCall.content, "");
@@ -186,7 +180,7 @@ test("runWithTools normalizes empty assistant tool-call content for Ollama", asy
   }
 });
 
-test("task planner can force spreadsheet read sequence before answering", async () => {
+test("tool turn does not send a planner request or forced tool_choice", async () => {
   const bodies = [];
   let call = 0;
   const factory = loadOpenAIProvider(
@@ -194,30 +188,11 @@ test("task planner can force spreadsheet read sequence before answering", async 
       call += 1;
       const body = JSON.parse(options.body);
       bodies.push(body);
-      if (call === 1) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            choices: [{
-              message: {
-                content: JSON.stringify({
-                  taskType: "spreadsheet_qa",
-                  requiresTools: true,
-                  requiresSpreadsheetRead: true,
-                  requiredTools: ["et_get_sheet_info", "et_read_range"],
-                  reason: "Need actual sheet values before counting."
-                })
-              }
-            }]
-          })
-        };
-      }
-      if (call === 2) return { ok: true, status: 200, idx: 1 };
+      if (call === 1) return { ok: true, status: 200, idx: 1 };
       return {
         ok: false,
         status: 400,
-        json: async () => ({ error: { message: "stop after forced read body capture" } })
+        json: async () => ({ error: { message: "stop after read body" } })
       };
     },
     {
@@ -255,13 +230,12 @@ test("task planner can force spreadsheet read sequence before answering", async 
       tools: [{ name: "et_get_sheet_info" }, { name: "et_read_range" }],
       maxIterations: 3
     }),
-    /stop after forced read body capture/
+    /stop after read body/
   );
 
-  assert.equal(bodies.length, 4);
-  assert.equal(bodies[0].stream, false);
-  assert.equal(bodies[1].tool_choice, "required");
-  assert.deepEqual(bodies[2].tool_choice, { type: "function", function: { name: "et_read_range" } });
-  assert.deepEqual(bodies[3].tool_choice, { type: "function", function: { name: "et_read_range" } });
-  assert.equal(bodies[2].options.num_predict, 4096);
+  assert.equal(bodies.some((body) => body.stream === false), false, "不再先发规划请求");
+  for (const body of bodies) {
+    assert.equal("tool_choice" in body, false, "不强制 tool_choice");
+  }
+  assert.equal(bodies[0].options.num_predict, 4096);
 });

@@ -20,7 +20,9 @@ export function usePlatform() {
     const headers = useRequestHeaders(['user-agent'])
     platform.value = detectPlatform(headers['user-agent'] || '')
   } else {
-    platform.value = detectPlatform(navigator.userAgent)
+    onMounted(() => {
+      platform.value = detectPlatform(navigator.userAgent)
+    })
   }
 
   const setPlatform = (p: Platform) => { platform.value = p }

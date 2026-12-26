@@ -25,7 +25,7 @@
 
   const DEFAULT_PORT = 3890;
   const LADDER_SIZE = 20;
-  const PROBE_TIMEOUT_MS = 600;
+  const PROBE_TIMEOUT_MS = 1500;
   const SERVICE_SIG = "lingxi-ai-proxy/v1";
   const CACHE_KEY = "lingxi_runtime_proxy_port_v1";
 

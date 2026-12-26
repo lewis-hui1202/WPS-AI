@@ -68,7 +68,8 @@ test("execute：保存/跳页/插表走对应 COM 调用", async () => {
 test("接线：runChatTurn 前置路由（无 quickAction、无附件才走）", () => {
   const appJs = fs.readFileSync(path.join(ROOT, "js", "app.js"), "utf8");
   assert.match(appJs, /WpsAiLocalIntents\?\.match\?\.\(userInput/);
-  assert.match(appJs, /!quickAction && pendingAttachments\.length === 0/);
+  assert.match(appJs, /const incomingAttachments = turnOpts\.attachments \|\| pendingAttachments/);
+  assert.match(appJs, /!quickAction && incomingAttachments\.length === 0/);
   const mainJs = fs.readFileSync(path.join(ROOT, "main.js"), "utf8");
   assert.ok(mainJs.includes("js/local-intents.js"));
 });

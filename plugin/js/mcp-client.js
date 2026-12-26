@@ -120,5 +120,33 @@
     }
   }
 
-  global.WpsAiMcpClient = { reconcile, testConnection, namespacedName, normalizeResult, getStatus, onStatusChange, PROXY_BASE };
+  async function refreshStatus() {
+    try {
+      const response = await fetch(`${PROXY_BASE()}/mcpc/status`, { headers: authHeaders(), cache: "no-store" });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      if (!data.ok || !Array.isArray(data.status)) throw new Error("Invalid MCP status");
+      _status = data.status;
+      registerToolsFromStatus(_status);
+      emit();
+    } catch (error) {
+      _status = _status.map((entry) => Object.assign({}, entry, { connected: false, toolCount: 0, tools: [], error: error.message }));
+      unregisterAll();
+      emit();
+    }
+    return getStatus();
+  }
+  async function reconnect(id, clients) {
+    try {
+      const response = await fetch(`${PROXY_BASE()}/mcpc/disconnect`, { method: "POST", headers: authHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ id }) });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return await reconcile(clients);
+    } catch (error) {
+      _status = _status.map((entry) => entry.id === id ? Object.assign({}, entry, { connected: false, toolCount: 0, tools: [], error: error.message }) : entry);
+      registerToolsFromStatus(_status);
+      emit();
+      return getStatus();
+    }
+  }
+  global.WpsAiMcpClient = { reconnect, refreshStatus, reconcile, testConnection, namespacedName, normalizeResult, getStatus, onStatusChange, PROXY_BASE };
 })(window);

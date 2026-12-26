@@ -269,6 +269,34 @@
         useProxy: config.useProxy !== false
       };
     }
+    // 火山方舟 Ark Seedream（即梦）：OpenAI 兼容同步 /images/generations，Bearer API Key 鉴权
+    if (type === "volc-seedream") {
+      return {
+        type,
+        baseUrl: config.baseUrl || "https://ark.cn-beijing.volces.com/api/v3",
+        apiKey: config.apiKey || "",
+        model: config.model || "doubao-seedream-4-0-250828",
+        size: config.defaultSize || "2K",
+        resolution: config.defaultResolution || "",
+        watermark: Boolean(config.watermark),
+        useProxy: config.useProxy !== false
+      };
+    }
+    // 即梦 AI 官方（火山引擎视觉智能）：AK/SK SigV4 签名，经本地代理 /jimeng-request 提交+轮询
+    if (type === "jimeng") {
+      return {
+        type,
+        baseUrl: config.baseUrl || "https://visual.volcengineapi.com",
+        accessKey: config.accessKey || "",
+        secretKey: config.secretKey || "",
+        region: config.region || "cn-north-1",
+        model: config.model || "jimeng_t2i_v40",
+        size: config.defaultSize || "1:1",
+        resolution: config.defaultResolution || "2K",
+        watermark: Boolean(config.watermark),
+        useProxy: config.useProxy !== false
+      };
+    }
     // toapis（默认）
     return {
       type: "toapis",
@@ -708,6 +736,456 @@
   }
 
   /**
+   * Codex OAuth 图像编辑：复用聊天 Codex 授权，走 /codex/responses 的 image_generation 工具。
+   * input 里带 input_image 即触发编辑（去背景 / 改图 / 按参考图重绘）；background=transparent 输出透明底。
+   * 部分账号/模型不接受 background 参数 → 去掉后重试一次并标记 transparentUnsupported，由上层本地抠图兜底。
+   */
+  async function editImageCodexOAuth({ config, imageDataUrl, prompt, maskDataUrl, background, signal, onProgress }) {
+    if (!String(config.model || "").trim()) throw new Error("请先在生图设置中填写模型 ID。");
+    if (maskDataUrl) throw new Error("Codex OAuth 图像编辑暂不支持 mask 局部重绘，请改用其它图像渠道或文字描述。");
+    const headers = await global.WpsAiCodexAuthHeaders({ stream: true });
+    const start = Date.now();
+    const report = (status, progress) => {
+      if (typeof onProgress !== "function") return;
+      try { onProgress({ status, progress, elapsedMs: Date.now() - start, taskId: null, prompt }); } catch (e) {}
+    };
+    report("in_progress", null);
+    const postOnce = async (bg) => {
+      const tool = { type: "image_generation" };
+      if (bg) tool.background = bg;
+      const text = String(prompt || "编辑这张图片。")
+        + (bg === "transparent" ? "\n要求：移除背景，只保留主体，输出透明背景 PNG，主体边缘干净、不要残留背景色。" : "");
+      return fetch(`${proxyBase()}/codex/responses`, {
+        method: "POST", headers, signal,
+        body: JSON.stringify({
+          model: config.model, store: false, stream: true,
+          instructions: "Edit the provided image using the image_generation tool.",
+          input: [{ role: "user", content: [
+            { type: "input_text", text },
+            { type: "input_image", image_url: imageDataUrl }
+          ] }],
+          tools: [tool], tool_choice: { type: "image_generation" }
+        })
+      });
+    };
+    let downgraded = false;
+    let response = await postOnce(background);
+    if (!response.ok && background) {
+      let errText = "";
+      try { errText = await response.text(); } catch (e) {}
+      if (/transparent|background|透明/i.test(errText) && /not\s*support|unsupported|不支持|invalid/i.test(errText)) {
+        downgraded = true;
+        response = await postOnce("");
+      } else {
+        throw new Error(`Codex OAuth 图像编辑失败（HTTP ${response.status}）。`);
+      }
+    }
+    if (!response.ok) throw new Error(`Codex OAuth 图像编辑失败（HTTP ${response.status}）。`);
+    const images = new Map();
+    await global.WpsAiSse.readSse(response, (event, payload) => {
+      if (payload?.type === "error" || payload?.type === "response.failed") throw new Error(payload.error?.message || payload.response?.error?.message || "Codex image edit failed");
+      const items = payload?.item ? [payload.item] : (payload?.response?.output || []);
+      items.forEach((item) => { if (item.type === "image_generation_call" && item.result) images.set(item.id || item.result, { b64: item.result, url: null }); });
+      report("running", null);
+    });
+    if (!images.size) throw new Error("Codex 未返回编辑后的图片，请检查账号生图权限及模型支持情况。");
+    report("completed", 100);
+    const out = await materializeBase64Results(Array.from(images.values()), signal);
+    if (downgraded && out[0]) out[0].transparentUnsupported = true;
+    return out;
+  }
+
+  // 火山方舟 Seedream & 即梦官方共用的比例→像素表（宽高均为 16 的倍数，符合模型像素范围限制）
+  const SEEDREAM_1K_RATIOS = {
+    "1:1": [1024, 1024],
+    "16:9": [1280, 720],
+    "9:16": [720, 1280],
+    "4:3": [1152, 864],
+    "3:4": [864, 1152],
+    "3:2": [1248, 832],
+    "2:3": [832, 1248],
+    "5:4": [1152, 928],
+    "4:5": [928, 1152],
+    "2:1": [1440, 720],
+    "1:2": [720, 1440],
+    "21:9": [1512, 648],
+    "9:21": [648, 1512]
+  };
+  const JIMENG_V3_RATIOS = {
+    "1:1": [1328, 1328],
+    "16:9": [1664, 936],
+    "9:16": [936, 1664],
+    "4:3": [1472, 1104],
+    "3:4": [1104, 1472],
+    "3:2": [1584, 1056],
+    "2:3": [1056, 1584],
+    "5:4": [1472, 1184],
+    "4:5": [1184, 1472],
+    "2:1": [1856, 928],
+    "1:2": [928, 1856],
+    "21:9": [2016, 864],
+    "9:21": [864, 2016]
+  };
+  const SEEDREAM_2K_RATIOS = {
+    "1:1": [2048, 2048],
+    "16:9": [2560, 1440],
+    "9:16": [1440, 2560],
+    "4:3": [2304, 1728],
+    "3:4": [1728, 2304],
+    "3:2": [2496, 1664],
+    "2:3": [1664, 2496],
+    "5:4": [2240, 1792],
+    "4:5": [1792, 2240],
+    "2:1": [2880, 1440],
+    "1:2": [1440, 2880],
+    "21:9": [3024, 1296],
+    "9:21": [1296, 3024]
+  };
+
+  function roundTo16(v, min = 512, max = 4096) {
+    const clamped = Math.max(min, Math.min(max, Number(v) || min));
+    return Math.round(clamped / 16) * 16;
+  }
+
+  function computeRatioDims(w, h, targetArea, minEdge = 512, maxEdge = 4096) {
+    const rw = Number(w) || 1;
+    const rh = Number(h) || 1;
+    const scale = Math.sqrt(targetArea / (rw * rh));
+    return [roundTo16(rw * scale, minEdge, maxEdge), roundTo16(rh * scale, minEdge, maxEdge)];
+  }
+
+  function mapSizeForVolcSeedream(size, resolution, model) {
+    const raw = String(size || "").trim();
+    const lower = raw.toLowerCase();
+    const isV3 = /seedream[-_ ]?3/i.test(String(model || ""));
+    if (/^\d+\s*x\s*\d+$/i.test(raw)) {
+      return raw.replace(/\s+/g, "").toLowerCase();
+    }
+    const tierRaw = String(resolution || "").trim().toUpperCase();
+    const sizeTier = /^(1K|1\.5K|2K|4K)$/i.test(raw) ? raw.toUpperCase() : "";
+    const tier = sizeTier || (/^(1K|1\.5K|2K|4K)$/.test(tierRaw) ? tierRaw : (isV3 ? "1K" : "2K"));
+
+    if (sizeTier || !raw) {
+      if (isV3) return tier === "2K" ? "1328x1328" : "1024x1024";
+      return tier;
+    }
+
+    const ratio = /^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)$/.exec(lower);
+    if (ratio) {
+      const key = `${ratio[1]}:${ratio[2]}`;
+      if (isV3) {
+        const pair = SEEDREAM_1K_RATIOS[key] || computeRatioDims(ratio[1], ratio[2], 1024 * 1024, 512, 2048);
+        return `${pair[0]}x${pair[1]}`;
+      }
+      if (tier === "1K") {
+        const pair = SEEDREAM_1K_RATIOS[key] || computeRatioDims(ratio[1], ratio[2], 1024 * 1024, 512, 2048);
+        return `${pair[0]}x${pair[1]}`;
+      }
+      if (tier === "4K") {
+        const pair = computeRatioDims(ratio[1], ratio[2], 4096 * 2304, 1024, 4096);
+        return `${pair[0]}x${pair[1]}`;
+      }
+      const pair = SEEDREAM_2K_RATIOS[key] || computeRatioDims(ratio[1], ratio[2], 2048 * 2048, 1024, 4096);
+      return `${pair[0]}x${pair[1]}`;
+    }
+
+    return isV3 ? "1024x1024" : tier;
+  }
+
+  function mapSizeForJimeng(size, resolution, reqKey) {
+    const raw = String(size || "").trim();
+    const isV3 = /_v3\d*$/i.test(String(reqKey || ""));
+    const px = /^(\d+)\s*x\s*(\d+)$/i.exec(raw);
+    if (px) {
+      const minEdge = isV3 ? 512 : 512;
+      const maxEdge = isV3 ? 2048 : 4096;
+      return { width: roundTo16(px[1], minEdge, maxEdge), height: roundTo16(px[2], minEdge, maxEdge) };
+    }
+    const tier = String(resolution || "").trim().toUpperCase();
+    const ratio = /^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)$/.exec(raw);
+    const w = ratio ? parseFloat(ratio[1]) : 1;
+    const h = ratio ? parseFloat(ratio[2]) : 1;
+    const key = ratio ? `${ratio[1]}:${ratio[2]}` : "1:1";
+
+    if (isV3 || tier === "1K") {
+      const pair = JIMENG_V3_RATIOS[key] || computeRatioDims(w, h, 1328 * 1328, 512, 2048);
+      return { width: pair[0], height: pair[1] };
+    }
+    if (tier === "4K") {
+      const pair = computeRatioDims(w, h, 4096 * 2304, 1024, 4096);
+      return { width: pair[0], height: pair[1] };
+    }
+    const pair = SEEDREAM_2K_RATIOS[key] || computeRatioDims(w, h, 2048 * 2048, 1024, 4096);
+    return { width: pair[0], height: pair[1] };
+  }
+
+  /**
+   * 火山方舟 Ark Seedream（即梦）生图：
+   *   POST {base}/images/generations
+   *     body: { model, prompt, size, response_format:"url", watermark }
+   *     resp: { data: [{ url, size }] }
+   * Ark 接口单次返回 1 张图，n > 1 时按顺序调用多次收集结果，兼容 Seedream 3.0 / 4.0 / 4.5 / 5.x / ep-xxx。
+   */
+  async function generateImageVolcSeedream({ endpoint, prompt, size, resolution, n, model, signal, onProgress }) {
+    const base = wrapProxy(endpoint.baseUrl, endpoint.useProxy);
+    if (!base) {
+      throw new Error("请在设置中填写火山方舟 Seedream 的 Base URL（默认 https://ark.cn-beijing.volces.com/api/v3）。");
+    }
+    const finalModel = model || endpoint.model || "doubao-seedream-4-0-250828";
+    const resolvedSize = mapSizeForVolcSeedream(size || endpoint.size, resolution || endpoint.resolution, finalModel);
+    const count = Math.max(1, Math.min(4, n || 1));
+
+    const start = Date.now();
+    const report = (status, progress) => {
+      if (typeof onProgress !== "function") return;
+      try { onProgress({ status, progress, elapsedMs: Date.now() - start, taskId: null, prompt }); } catch (e) {}
+    };
+    report("in_progress", null);
+    const heartbeat = setInterval(() => report("in_progress", null), 1000);
+
+    const allResults = [];
+    try {
+      for (let i = 0; i < count; i++) {
+        if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        const body = {
+          model: finalModel,
+          prompt,
+          size: resolvedSize,
+          response_format: "url",
+          watermark: Boolean(endpoint.watermark)
+        };
+        let resp;
+        try {
+          resp = await fetch(`${base}/images/generations`, {
+            method: "POST",
+            headers: authHeaders(endpoint.apiKey),
+            body: JSON.stringify(body),
+            signal
+          });
+        } catch (err) {
+          if (err?.name === "AbortError") throw err;
+          const proxyHint = endpoint.useProxy === false
+            ? "（当前未走本地代理，浏览器 CORS 也可能拦截，建议在设置里勾上「通过本地 CORS 代理」）"
+            : `（已走本地代理 ${proxyBase()}，请确认代理服务在运行 / ark.cn-beijing.volces.com 可达）`;
+          throw new Error(`火山方舟生图服务连接失败：${err?.message || err} ${proxyHint}`);
+        }
+        const payload = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          const upstreamMsg = payload.error?.message || payload.message || `图像生成失败：${resp.status}`;
+          const isAuthLike = resp.status === 401 || resp.status === 403;
+          const hint = isAuthLike
+            ? "（请确认火山方舟 API Key 有效、账户余额充足，且已开通对应 Seedream 模型）"
+            : `（请确认 model="${finalModel}" 为方舟控制台已开通的 Seedream 模型 ID 或接入点 ep-xxx）`;
+          throw new Error(`${upstreamMsg} ${hint}`.trim());
+        }
+        const data = Array.isArray(payload.data) ? payload.data : [];
+        if (data.length === 0) throw new Error("火山方舟接口返回成功但没有任何图片数据。");
+        allResults.push(...mapResultData(data));
+        if (count > 1) report("in_progress", Math.round(((i + 1) / count) * 100));
+      }
+    } finally {
+      clearInterval(heartbeat);
+    }
+    report("completed", 100);
+    return await materializeBase64Results(allResults, signal);
+  }
+
+  /**
+   * 火山方舟 Ark Seedream 图像编辑：
+   *   POST {base}/images/generations，传 image: imageDataUrl 触发图生图/编辑。
+   *   注：Seedream 3.0 t2i 仅支持文生图；编辑需 4.0/4.5/5.x 或 i2i 模型，且不支持 mask 局部涂抹参数。
+   */
+  async function editImageVolcSeedream({ endpoint, imageDataUrl, prompt, maskDataUrl, signal, onProgress }) {
+    parseImageDataUrl(imageDataUrl, "图像编辑输入");
+    if (maskDataUrl) {
+      throw new Error("火山方舟 Seedream 暂不支持 mask 局部重绘，请改用文字描述编辑或切换到 ToAPI / Codex 桥接 / OpenAI 官方渠道。");
+    }
+    const base = wrapProxy(endpoint.baseUrl, endpoint.useProxy);
+    if (!base) {
+      throw new Error("请在设置中填写火山方舟 Seedream 的 Base URL（默认 https://ark.cn-beijing.volces.com/api/v3）。");
+    }
+    const finalModel = endpoint.model || "doubao-seedream-4-0-250828";
+    const start = Date.now();
+    const report = (status, progress) => {
+      if (typeof onProgress !== "function") return;
+      try { onProgress({ status, progress, elapsedMs: Date.now() - start, taskId: null, prompt }); } catch (e) {}
+    };
+    report("in_progress", null);
+    const heartbeat = setInterval(() => report("in_progress", null), 1000);
+    let resp;
+    try {
+      resp = await fetch(`${base}/images/generations`, {
+        method: "POST",
+        headers: authHeaders(endpoint.apiKey),
+        body: JSON.stringify({
+          model: finalModel,
+          prompt,
+          image: imageDataUrl,
+          size: mapSizeForVolcSeedream(endpoint.size, endpoint.resolution, finalModel),
+          response_format: "url",
+          watermark: Boolean(endpoint.watermark)
+        }),
+        signal
+      });
+    } catch (err) {
+      clearInterval(heartbeat);
+      if (err?.name === "AbortError") throw err;
+      throw new Error(`火山方舟图像编辑连接失败：${err?.message || err}`);
+    }
+    clearInterval(heartbeat);
+    const payload = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      const upstreamMsg = payload.error?.message || payload.message || `图像编辑失败：${resp.status}`;
+      throw new Error(`${upstreamMsg}（请确认 model="${finalModel}" 支持图生图编辑，如 doubao-seedream-4-0-* / 5-0-* 或对应 ep-xxx）`);
+    }
+    const data = Array.isArray(payload.data) ? payload.data : [];
+    if (data.length === 0) throw new Error("火山方舟返回成功但未包含编辑后的图片。");
+    report("completed", 100);
+    return await materializeBase64Results(mapResultData(data), signal);
+  }
+
+  function extractJimengResults(data) {
+    const out = [];
+    const urls = Array.isArray(data?.image_urls) ? data.image_urls : [];
+    urls.forEach((u) => {
+      const s = String(u || "").trim();
+      if (s) out.push({ url: s, b64: null, revisedPrompt: null });
+    });
+    if (out.length === 0) {
+      const b64s = Array.isArray(data?.binary_data_base64) ? data.binary_data_base64 : [];
+      b64s.forEach((b) => {
+        const s = String(b || "").trim();
+        if (s) out.push({ url: null, b64: s, revisedPrompt: null });
+      });
+    }
+    return out;
+  }
+
+  async function callJimengProxy({ endpoint, action, body, signal }) {
+    let resp;
+    try {
+      resp = await fetch(`${proxyBase()}/jimeng-request`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          baseUrl: endpoint.baseUrl || "https://visual.volcengineapi.com",
+          region: endpoint.region || "cn-north-1",
+          service: "cv",
+          action,
+          version: "2022-08-31",
+          accessKey: endpoint.accessKey,
+          secretKey: endpoint.secretKey,
+          body
+        }),
+        signal
+      });
+    } catch (err) {
+      if (err?.name === "AbortError") throw err;
+      throw new Error(`即梦服务连接失败：${err?.message || err}（即梦官方接口需经本地代理 ${proxyBase()} 完成 AK/SK 签名，请确认代理正在运行）`);
+    }
+    const payload = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      const msg = payload.ResponseMetadata?.Error?.Message
+        || payload.error?.message
+        || payload.error
+        || payload.message
+        || `即梦接口请求失败（HTTP ${resp.status}）`;
+      const errCode = payload.ResponseMetadata?.Error?.Code || "";
+      const isAuth = /SignatureDoesNotMatch|InvalidAccessKeyId|AccessDenied/i.test(errCode + " " + msg) || resp.status === 401 || resp.status === 403;
+      const hint = isAuth ? "（请检查 AccessKey ID / SecretAccessKey 是否正确，以及账号是否已开通即梦 AI 视觉智能服务权限）" : "";
+      throw new Error(`${msg}${errCode ? ` [${errCode}]` : ""}${hint}`);
+    }
+    return payload;
+  }
+
+  /**
+   * 即梦 AI 官方（火山引擎视觉智能）：
+   *   1) CVSync2AsyncSubmitTask 提交任务，拿到 data.task_id
+   *   2) CVSync2AsyncGetResult 轮询，直到 data.status === "done"
+   * 所有请求经本地代理 /jimeng-request 完成 HMAC-SHA256 V4 签名。
+   */
+  async function generateImageJimeng({ endpoint, prompt, size, resolution, n, model, signal, onProgress }) {
+    const reqKey = String(model || endpoint.model || "jimeng_t2i_v40").trim();
+    const { width, height } = mapSizeForJimeng(size || endpoint.size, resolution || endpoint.resolution, reqKey);
+    const count = Math.max(1, Math.min(4, n || 1));
+    const start = Date.now();
+    const report = (status, progress, taskId = null) => {
+      if (typeof onProgress !== "function") return;
+      try { onProgress({ status, progress, elapsedMs: Date.now() - start, taskId, prompt }); } catch (e) {}
+    };
+
+    const reqJson = JSON.stringify({
+      return_url: true,
+      logo_info: { add_logo: Boolean(endpoint.watermark) }
+    });
+
+    const allResults = [];
+    const maxWaitMs = 180_000;
+
+    for (let i = 0; i < count; i++) {
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      const submitBody = {
+        req_key: reqKey,
+        prompt,
+        width,
+        height,
+        seed: -1
+      };
+      if (/v4\d*$/i.test(reqKey)) submitBody.force_single = true;
+
+      report("submitting", count > 1 ? Math.round((i / count) * 100) : null);
+      const submitPayload = await callJimengProxy({
+        endpoint,
+        action: "CVSync2AsyncSubmitTask",
+        body: submitBody,
+        signal
+      });
+      if (submitPayload?.code !== undefined && Number(submitPayload.code) !== 10000) {
+        throw new Error(`即梦任务提交失败（code ${submitPayload.code}）：${submitPayload.message || "未知错误"}`);
+      }
+      const taskId = submitPayload?.data?.task_id;
+      if (!taskId) {
+        throw new Error("即梦任务提交成功但未返回 task_id，无法继续轮询。");
+      }
+
+      let nextDelay = 1500;
+      while (true) {
+        if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        if (Date.now() - start > maxWaitMs) {
+          throw new Error(`即梦图像生成超时（>3 分钟），task_id: ${taskId}`);
+        }
+        await delay(nextDelay, signal);
+        nextDelay = Math.min(nextDelay + 500, 4000);
+
+        const resultPayload = await callJimengProxy({
+          endpoint,
+          action: "CVSync2AsyncGetResult",
+          body: { req_key: reqKey, task_id: taskId, req_json: reqJson },
+          signal
+        });
+        if (resultPayload?.code !== undefined && Number(resultPayload.code) !== 10000) {
+          throw new Error(`即梦任务查询失败（code ${resultPayload.code}）：${resultPayload.message || "未知错误"}`);
+        }
+        const taskData = resultPayload?.data || {};
+        const status = String(taskData.status || "").toLowerCase();
+        if (status === "done") {
+          const images = extractJimengResults(taskData);
+          if (images.length === 0) throw new Error("即梦任务已完成但未返回任何图片。");
+          allResults.push(...images);
+          break;
+        }
+        if (status === "not_found" || status === "expired" || status === "failed") {
+          throw new Error(`即梦图像生成失败（status=${status}）：${resultPayload.message || taskData.message || "未知错误"}`);
+        }
+        report(status || "in_progress", count > 1 ? Math.round(((i + 0.5) / count) * 100) : null, taskId);
+      }
+    }
+
+    report("completed", 100);
+    return await materializeBase64Results(allResults, signal);
+  }
+
+  /**
    * 统一入口：根据全局配置的 type 字段分发到对应渠道。
    * 调用方完全无感知 - 还是传 { prompt, size, resolution, n, model, signal, onProgress }。
    * resolution 仅对 toapis 生效；codex-bridge / openai 用 size 当 "1024x1024" 这样的实际像素值。
@@ -721,11 +1199,41 @@
     }
 
     const endpoint = resolveEndpoint(config);
-    // Boogu 是本地服务、无鉴权，其余渠道要求 API Key
+    if (config.type === "codex-oauth") {
+      if (!String(config.model || "").trim()) throw new Error("请先在生图设置中填写模型 ID。");
+      const headers = await global.WpsAiCodexAuthHeaders({ stream: true });
+      const response = await fetch(`${proxyBase()}/codex/responses`, {
+        method: "POST", headers, signal,
+        body: JSON.stringify({ model: config.model, store: false, stream: true,
+          instructions: "Generate an image using the image_generation tool.",
+          input: [{ role: "user", content: [{ type: "input_text", text: prompt + (size ? ` Aspect ratio or size: ${size}.` : "") }] }],
+          tools: [{ type: "image_generation" }], tool_choice: { type: "image_generation" } })
+      });
+      if (!response.ok) throw new Error(`Codex OAuth image generation failed (HTTP ${response.status}).`);
+      const images = new Map();
+      await global.WpsAiSse.readSse(response, (event, payload) => {
+        if (payload?.type === "error" || payload?.type === "response.failed") throw new Error(payload.error?.message || payload.response?.error?.message || "Codex image generation failed");
+        const items = payload?.item ? [payload.item] : (payload?.response?.output || []);
+        items.forEach((item) => { if (item.type === "image_generation_call" && item.result) images.set(item.id || item.result, { b64: item.result, url: null }); });
+        onProgress?.({ status: "running" });
+      });
+      if (!images.size) throw new Error("Codex 未返回图片，请检查账号生图权限及模型支持情况。");
+      return materializeBase64Results(Array.from(images.values()), signal);
+    }
+    // 即梦官方用 AK/SK；Boogu 是本地服务无鉴权；其余渠道要求 API Key
+    if (endpoint.type === "jimeng") {
+      if (!endpoint.accessKey || !endpoint.secretKey) {
+        throw new Error("请在设置中填写即梦 AI 官方渠道的 AccessKey ID (AK) 和 SecretAccessKey (SK)。");
+      }
+      return generateImageJimeng({ endpoint, prompt, size, resolution, n, model, signal, onProgress });
+    }
     if (endpoint.type !== "boogu" && !endpoint.apiKey) throw new Error("请在设置中填写当前渠道的 API Key。");
 
     if (endpoint.type === "boogu") {
       return generateImageBoogu({ endpoint, prompt, size, n, signal, onProgress });
+    }
+    if (endpoint.type === "volc-seedream") {
+      return generateImageVolcSeedream({ endpoint, prompt, size, resolution, n, model, signal, onProgress });
     }
     if (endpoint.type === "codex-bridge" || endpoint.type === "openai") {
       return generateImageCodexBridge({ endpoint, prompt, size, n, model, signal, onProgress });
@@ -881,12 +1389,37 @@
     if (!imageDataUrl) throw new Error("抠图需要提供图片。");
     const config = global.WpsAiProviderRegistry.getImageConfig();
     if (!config.enabled) throw new Error("图像生成未启用，请在「设置 → 图像生成」中开启。");
+    const defaultEditPrompt = prompt || "移除背景，只保留主体，输出透明背景 PNG。";
+    // Codex OAuth：走 Responses image_generation 工具 + input_image（不能先 resolveEndpoint，会落到 toapis 默认分支）
+    if (config.type === "codex-oauth") {
+      return editImageCodexOAuth({
+        config,
+        imageDataUrl,
+        prompt: defaultEditPrompt,
+        maskDataUrl,
+        background,
+        signal,
+        onProgress
+      });
+    }
     const endpoint = resolveEndpoint(config);
-    // Boogu 只生图，不支持抠图/编辑——明确提示，别落到「填 API Key」的误导上
+    // Boogu / 即梦 AI 官方只生图，不支持抠图/编辑——明确提示，别落到「填 API Key」的误导上
     if (endpoint.type === "boogu") {
-      throw new Error("当前生图渠道（Boogu 本地）只支持生成图片，不支持抠图 / 图像编辑。请切换到 ToAPI / Codex 桥接 / OpenAI 官方 / OpenRouter 渠道。");
+      throw new Error("当前生图渠道（Boogu 本地）只支持生成图片，不支持抠图 / 图像编辑。请切换到 Codex OAuth / ToAPI / Codex 桥接 / OpenAI 官方 / OpenRouter / 火山方舟 Seedream 渠道。");
+    }
+    if (endpoint.type === "jimeng") {
+      throw new Error("当前生图渠道（即梦 AI 官方）只支持文生图，暂不支持抠图 / 图像编辑。请切换到火山方舟 Seedream / Codex OAuth / ToAPI / Codex 桥接 / OpenAI 官方 / OpenRouter 渠道。");
     }
     if (!endpoint.apiKey) throw new Error("请在设置中填写当前渠道的 API Key。");
+    if (endpoint.type === "volc-seedream") {
+      return editImageVolcSeedream({
+        endpoint,
+        imageDataUrl,
+        prompt: defaultEditPrompt,
+        maskDataUrl,
+        signal, onProgress
+      });
+    }
     if (endpoint.type === "toapis") {
       return editImageToapis({
         endpoint,
@@ -906,7 +1439,7 @@
       });
     }
     if (endpoint.type !== "codex-bridge" && endpoint.type !== "openai") {
-      throw new Error("当前图像渠道不支持 AI 抠图。请切换到 ToAPI / Codex 桥接 / OpenAI 官方 / OpenRouter 渠道。");
+      throw new Error("当前图像渠道不支持 AI 抠图。请切换到 Codex OAuth / ToAPI / Codex 桥接 / OpenAI 官方 / OpenRouter / 火山方舟 Seedream 渠道。");
     }
     return editImageCodexBridge({
       endpoint,

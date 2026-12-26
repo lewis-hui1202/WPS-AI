@@ -1,13 +1,89 @@
 (function attachSpreadsheetHost(global) {
   "use strict";
 
+  // WPS 表格宿主对象上各属性都是同步跨进程调用，读失败会抛异常；
+  // 用 safeGet 包一层，避免一个属性不可用就中断后续候选探测。
+  function safeGet(obj, prop) {
+    try { return obj ? obj[prop] : null; } catch (e) { return null; }
+  }
+
+  // 从 Application 句柄解析活动工作簿。macOS 上 WPS 面板失焦 / 通用 Application 句柄
+  // 下 app.ActiveWorkbook 可能为空，但 ActiveSheet.Parent / Workbooks 集合仍然拿得到，
+  // 因此按优先级逐级回退，避免 et_list_sheets / et_read_range 误报"未检测到活动工作簿"。
+  function workbookFromApp(app) {
+    if (!app) return null;
+    const active = safeGet(app, "ActiveWorkbook");
+    if (active) return active;
+    const fromActiveSheet = safeGet(safeGet(app, "ActiveSheet"), "Parent");
+    if (fromActiveSheet) return fromActiveSheet;
+    const win = safeGet(app, "ActiveWindow");
+    const fromWindow = safeGet(safeGet(win, "ActiveSheet"), "Parent");
+    if (fromWindow) return fromWindow;
+    const books = safeGet(app, "Workbooks");
+    if (!books) return null;
+    let count = 0;
+    try { count = Number(books.Count) || 0; } catch (e) { count = 0; }
+    if (count <= 0) return null;
+    // 单工作簿直接取；多工作簿时取最后打开的（ActiveWorkbook 不可用时的兜底）
+    try { return books.Item(count) || books.Item(1) || null; } catch (e) {}
+    try { return books.Item(1) || null; } catch (e) {}
+    return null;
+  }
+
+  async function resolveEtApp() {
+    const seen = [];
+    const tryApp = (app) => {
+      if (!app || seen.indexOf(app) >= 0) return null;
+      seen.push(app);
+      const wb = workbookFromApp(app);
+      return wb ? { app, wb } : null;
+    };
+    // 1) 表格专用句柄优先：macOS 上通用 Application 句柄可能不是表格组件。
+    let hit = tryApp(safeGet(safeGet(global, "et"), "Application"));
+    if (hit) return hit;
+    try {
+      const etFn = safeGet(global, "wps")?.EtApplication;
+      if (typeof etFn === "function") {
+        hit = tryApp(etFn());
+        if (hit) return hit;
+      }
+    } catch (e) {}
+    // 2) 插件适配器提供的同步句柄（Windows 等平台的主路径）。
+    let syncApp = null;
+    try { syncApp = global.WpsAiAddon?.getApplicationSync?.(); } catch (e) {}
+    hit = tryApp(syncApp);
+    if (hit) return hit;
+    // 3) 同步句柄缺失时再走 SDK 异步 Application（避免重复触发 getApplicationSync）。
+    if (!syncApp) {
+      try {
+        const app = global.WpsAiAddon?.getApplication ? await global.WpsAiAddon.getApplication() : null;
+        hit = tryApp(app);
+        if (hit) return hit;
+      } catch (e) {}
+    }
+    // 4) 其余通用兜底句柄。
+    hit = tryApp(safeGet(global, "Application"));
+    if (hit) return hit;
+    const wpsObj = safeGet(global, "wps");
+    hit = tryApp(safeGet(wpsObj, "Application"));
+    if (hit) return hit;
+    try {
+      const wpsFn = safeGet(wpsObj, "WpsApplication");
+      if (typeof wpsFn === "function") {
+        hit = tryApp(wpsFn());
+        if (hit) return hit;
+      }
+    } catch (e) {}
+    const app = seen[0] || null;
+    return { app, wb: workbookFromApp(app) };
+  }
+
   async function getApp() {
-    return global.WpsAiAddon?.getApplication ? await global.WpsAiAddon.getApplication() : global.Application;
+    return (await resolveEtApp()).app;
   }
 
   async function getActiveWorkbook() {
-    const app = await getApp();
-    return app?.ActiveWorkbook || null;
+    return (await resolveEtApp()).wb;
   }
 
   async function ensureWorkbook() {
@@ -18,7 +94,7 @@
 
   async function getActiveSheet() {
     const wb = await ensureWorkbook();
-    return wb.ActiveSheet || wb.Sheets?.Item?.(1) || null;
+    return safeGet(wb, "ActiveSheet") || safeGet(wb, "Sheets")?.Item?.(1) || null;
   }
 
   async function getSelection() {

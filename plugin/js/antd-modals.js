@@ -203,14 +203,19 @@
     const shell = document.createElement("span");
     shell.className = "antd-input-shell";
     input.parentNode.insertBefore(shell, input);
-    shell.appendChild(input);
     input.classList.add("antd-native-input-hidden");
+    input.tabIndex = -1;
+    input.setAttribute("aria-hidden", "true");
 
     const root = document.createElement("span");
     root.className = "antd-input-root";
     root.addEventListener("click", (event) => event.stopPropagation());
     root.addEventListener("mousedown", (event) => event.stopPropagation());
+    // 隐藏原生 input 必须排在可见 antd input 之后：<label> 的激活行为会点击/聚焦
+    // 第一个可标注控件。以前它排在最前面，点清除按钮或字段标签时浏览器会把焦点
+    // 丢给 1px 的隐藏密码框（WPS 里会触发宿主焦点/输入法异常，甚至整页白屏）。
     shell.appendChild(root);
+    shell.appendChild(input);
 
     mountAntdApp(root, {
       data() {
@@ -238,8 +243,13 @@
           // （症状：拼音刚出现就消失、候选词选不了）。组词结束时 antd 会补发 input/change，
           // 届时再同步一次即可。
           if (event?.target?.composing) return;
-          this.value = value == null ? "" : String(value);
-          input.value = this.value;
+          const next = value == null ? "" : String(value);
+          // antd Input 对同一次输入会同时触发 update:value / onChange / onInput，
+          // 之前每次都 emitNativeChange，一次按键/清除会向原生 input 连发多轮 input/change，
+          // 触发卡片重复持久化。先用可见值 + 原生值双向对齐去重，只发一轮。
+          if (this.value === next && input.value === next) return;
+          this.value = next;
+          input.value = next;
           emitNativeChange(input);
         },
         copyValue() {
@@ -345,6 +355,8 @@
     if (!isEnhanceableCheckbox(input)) return;
     input.dataset.antdEnhanced = "true";
     input.classList.add("antd-native-checkbox-hidden");
+    input.tabIndex = -1;
+    input.setAttribute("aria-hidden", "true");
 
     const root = document.createElement("span");
     root.className = "antd-switch-root";
@@ -352,7 +364,10 @@
       event.preventDefault();
       event.stopPropagation();
     });
-    input.parentNode.insertBefore(root, input.nextSibling);
+    // 和 enhanceTextInput 同理：隐藏原生 checkbox 必须排在可见 Switch 之后，
+    // 这样点 <label> 文字时激活的是可见开关按钮，而不是 1px 的隐藏原生控件；
+    // 否则焦点会落到不可见的 INPUT 上（WPS 里可能打断输入法/焦点状态）。
+    input.parentNode.insertBefore(root, input);
 
     mountAntdApp(root, {
       data() {
@@ -371,8 +386,12 @@
       },
       methods: {
         updateChecked(value) {
-          this.checked = !!value;
-          input.checked = this.checked;
+          const next = !!value;
+          // antd Switch 同时触发 update:checked 和 change，事件相同就会被调用两次；
+          // 去重后原生 input 只收到一轮 input/change，change 监听不会重复执行。
+          if (this.checked === next && input.checked === next) return;
+          this.checked = next;
+          input.checked = next;
           emitNativeChange(input);
         }
       },

@@ -166,7 +166,7 @@ test("stepStatusFromResult", () => {
 function makeDocStub() {
   function el(tag) {
     return {
-      tagName: tag, className: "", dataset: {}, children: [], textContent: "", _attrs: {},
+      tagName: tag, className: "", dataset: {}, children: [], textContent: "", style: {}, _attrs: {},
       _html: "", set innerHTML(v) { this._html = v; }, get innerHTML() { return this._html; },
       appendChild(c) { this.children.push(c); return c; },
       removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); return c; },
@@ -446,4 +446,109 @@ test("renderUserMessage：quickAction 渲成可展开盒子（带 data-quickacti
   const T = loadTimeline(doc);
   const node = T.renderUserMessage({ text: "全文润色", quickAction: { label: "润色", prompt: "把全文润色得更专业" } });
   assert.equal(node.dataset.quickaction, "1");
+});
+
+test("renderUserMessage：steer 引导消息 = 同款 .tl-msg.tl-user 气泡 + 「补充」标签", () => {
+  const doc = makeDocStub();
+  const T = loadTimeline(doc);
+  const node = T.renderUserMessage({ text: "做完表格也要美化一下", steer: true });
+  assert.equal(hasClass(node, "tl-msg") && hasClass(node, "tl-user"), true);
+  assert.equal(node.dataset.steer, "1");
+  assert.equal(node.querySelectorAll(".tl-steer-tag")[0].textContent, "补充");
+  assert.equal(node.querySelectorAll(".tl-steer-text")[0].textContent, "做完表格也要美化一下");
+  // 普通消息不带「补充」标签
+  const plain = T.renderUserMessage({ text: "普通消息" });
+  assert.equal(plain.dataset.steer, undefined);
+  assert.equal(plain.querySelectorAll(".tl-steer-tag").length, 0);
+});
+
+// ---- 思考过程滚动条：只显示最近 ≤20 个字，首尾淡出 ----
+
+test("buildReasoningMarquee：只保留最近 20 个字，首尾透明度递减，空白压成单行", () => {
+  const T = loadTimeline();
+  const full = "一二三四五六七八九十甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳";
+  const m = T.buildReasoningMarquee(full);
+  assert.equal(m.chars.length, 20);
+  assert.equal(m.text, Array.from(full).slice(-20).join(""));
+  assert.equal(m.chars[0].ch, "七");
+  assert.ok(Number(m.chars[0].opacity) < 1, "首字淡出");
+  assert.ok(Number(m.chars[19].opacity) < 1, "末字淡出");
+  assert.equal(m.chars[10].opacity, "1.00", "中间保持不透明");
+  assert.equal(T.buildReasoningMarquee("短思考").text, "短思考", "不足 20 字原样显示");
+  assert.equal(T.buildReasoningMarquee("a\n\nb   c").text, "a b c", "换行/多空格压成单行");
+  const html = T.reasoningMarqueeHtml("<b>x</b>");
+  assert.ok(html.includes("&lt;") && !html.includes("<b>"), "HTML 形态要转义");
+});
+
+test("思考过程只渲染最近 20 个字的滚动条（live 流式滚动，replay 同款，不再铺全文）", () => {
+  const doc = makeDocStub();
+  const T = loadTimeline(doc);
+  const full = "用户问这张表大概是干什么的。我需要先查看表格信息，再读取数据来判断用途，最后用一句话回答。";
+  const tail20 = (s) => Array.from(s).slice(-20).join("");
+  const live = T.beginAssistantTurn({ meta: {}, expandTools: true });
+
+  // 流式第一段：只用已到达的文本算尾部 20 字
+  const prefix1 = full.slice(0, 30);
+  live.updateReasoning(prefix1);
+  let body = live.node.querySelectorAll(".tl-proc-reasoning-text")[0];
+  let marquee = body.children[0];
+  assert.equal(marquee.className, "think-marquee");
+  assert.equal(marquee.children.length, 20);
+  assert.equal(marquee.children.map((c) => c.textContent).join(""), tail20(prefix1));
+
+  // 新字符到达 → 窗口向前滚动，始终最多 20 个字
+  live.updateReasoning(full);
+  body = live.node.querySelectorAll(".tl-proc-reasoning-text")[0];
+  marquee = body.children[0];
+  assert.equal(marquee.children.length, 20);
+  assert.equal(marquee.children.map((c) => c.textContent).join(""), tail20(full));
+  assert.ok(Number(marquee.children[0].style.opacity) < 1, "首字淡出");
+  assert.ok(Number(marquee.children[19].style.opacity) < 1, "末字淡出");
+  assert.equal(marquee.children[10].style.opacity, "1.00", "中间不透明");
+  assert.equal(body._attrs.title, full, "完整思考只放 title，不铺在正文里");
+
+  // 收起头也带同一条滚动预览（没展开详情也能看到正在想什么）
+  const preview = live.node.querySelectorAll(".tl-step-preview")[0];
+  assert.equal(preview.children[0].children.map((c) => c.textContent).join(""), tail20(full));
+
+  // 回放同款：只显示最近 20 个字
+  live.endReasoning();
+  const replay = T.renderAssistantTurn({ steps: T.buildTurnSteps([{ type: "reasoning", text: full }]), expandTools: true });
+  const replayMarquee = replay.querySelectorAll(".tl-proc-reasoning-text")[0].children[0];
+  assert.equal(replayMarquee.children.length, 20);
+  assert.equal(replayMarquee.children.map((c) => c.textContent).join(""), tail20(full));
+});
+
+// ---- 长耗时展示：<60s 保留一位小数「12.4s」，满 60 秒转「几分几秒」 ----
+
+test("formatDuration：60 秒以内保持一位小数秒，满 60 秒换「几分几秒」", () => {
+  const T = loadTimeline();
+  assert.equal(T.formatDuration(0), "0.0s");
+  assert.equal(T.formatDuration(300), "0.3s");
+  assert.equal(T.formatDuration(12400), "12.4s");
+  assert.equal(T.formatDuration(59400), "59.4s");
+  assert.equal(T.formatDuration(59600), "1分00秒", "59.6s 四舍五入到 60s 后换分秒");
+  assert.equal(T.formatDuration(60000), "1分00秒");
+  assert.equal(T.formatDuration(61000), "1分01秒");
+  assert.equal(T.formatDuration(391800), "6分32秒");
+  assert.equal(T.formatDuration(600000), "10分00秒");
+  assert.equal(T.formatDuration(3600000), "1时00分00秒");
+  assert.equal(T.formatDuration(3723000), "1时02分03秒");
+  assert.equal(T.formatDuration(-1), "");
+  assert.equal(T.formatDuration(NaN), "");
+});
+
+test("轮 meta / run 合计：391.8s 展示成「6分32秒」，72s 的步骤合计成「1分12秒」", () => {
+  const doc = makeDocStub();
+  const T = loadTimeline(doc);
+  const node = T.renderAssistantTurn({
+    steps: T.buildTurnSteps([{ type: "reasoning", text: "想", elapsedMs: 72000 }]),
+    meta: { model: "deepseek-v4.1-flash-1214", elapsedMs: 391800 },
+    expandTools: true
+  });
+  const metaEl = node.querySelectorAll(".tl-meta")[0];
+  assert.match(metaEl.textContent, /6分32秒/);
+  assert.ok(!/391\.8s/.test(metaEl.textContent), "长耗时不再显示成 391.8s");
+  const durs = node.querySelectorAll(".tl-step-dur").map((d) => d.textContent);
+  assert.ok(durs.includes("1分12秒"), "run 合计与单步都应显示分秒: " + JSON.stringify(durs));
 });

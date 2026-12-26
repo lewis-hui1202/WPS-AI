@@ -92,9 +92,9 @@
     name: "web_image_search",
     hosts: ["*"],
     description: [
-      "联网搜索图片作为素材（best-effort，走非官方 keyless 图源，可能因对方变更而暂时失效）。",
+      "联网搜索图片作为素材（后端自动串联 DuckDuckGo → Bing，无需 API Key）。",
       "返回候选图片列表 { url, thumbnail, title, source }。选中合适的后，用 wps_insert_image / wpp_add_picture 传其 url 插图，或写进 freeform HTML 的 src。",
-      "如果用户指定某个网站或域名，必须把 site 填成该域名，返回结果会限制为该站点来源。",
+      "自主选源策略：除非用户明确指定网站或域名（此时必须把 site 填成该域名），否则不要限制 site——请根据需求主题、行业与风格自行拆解中英文关键词搜索全网素材；若某次结果为空或质量一般，主动换关键词，或先用 web_fetch 查找相关官网/百科/图库页面再提取素材。",
       "把 save 设为 true 时，只会把能成功下载校验的图片以 source:\"web-search\" 存入素材库（打上 query 作标签），供 query_materials 复用。"
     ].join("\n"),
     parameters: {

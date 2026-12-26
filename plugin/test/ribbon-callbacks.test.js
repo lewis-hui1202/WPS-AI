@@ -143,7 +143,7 @@ test("mac 主入口弹窗 URL 带 pane=dialog 以隐藏停靠切换按钮", () =
 
   sandbox.OnAction({ id: "openWpsAiPane" });
 
-  assert.equal(calls.showDialog.url, "http://127.0.0.1:3889/taskpane.html?pane=dialog");
+  assert.match(calls.showDialog.url, /^http:\/\/127\.0\.0\.1:3889\/taskpane\.html\?pane=dialog(&dlg=.+)?$/);
   assert.equal(calls.showDialog.modal, false);
 });
 
@@ -304,7 +304,7 @@ test("mac/linux ribbon 快捷生图也打开 dialog 而不是右侧 TaskPane", (
   const pending = JSON.parse(storage.get("lingxi_ai_pending_action"));
   assert.equal(pending.key, "image");
   assert.equal(calls.taskPaneUrl, undefined);
-  assert.equal(calls.showDialog.url, "http://127.0.0.1:3889/taskpane.html?pane=dialog");
+  assert.match(calls.showDialog.url, /^http:\/\/127\.0\.0\.1:3889\/taskpane\.html\?pane=dialog(&dlg=.+)?$/);
 });
 
 test("Windows WPS 文字打开主面板时使用浮窗，避免停靠窗格导致功能区卡死", () => {
@@ -319,7 +319,7 @@ test("Windows WPS 文字打开主面板时使用浮窗，避免停靠窗格导�
   });
   sandbox.OnAction("openWpsAiPane");
   assert.equal(calls.created, undefined);
-  assert.equal(calls.dialog.url, "http://127.0.0.1:3889/taskpane.html?pane=dialog");
+  assert.match(calls.dialog.url, /^http:\/\/127\.0\.0\.1:3889\/taskpane\.html\?pane=dialog(&dlg=.+)?$/);
   assert.equal(calls.dialog.modal, false);
 });
 
@@ -585,6 +585,21 @@ test("GetImage 返回相对图标路径，避免 mac WPS 把绝对 URL 当相对
   assert.doesNotMatch(indexHtml, /new URL\("images\/ai\.png"/);
 });
 
+test("GetImage 优先返回快捷指令自带的专属图标，没有时回退分类图标", () => {
+  const { sandbox } = loadAdapter({
+    WpsAiQuickActions: {
+      CATEGORY_ICON: { beautify: "images/icons/brush.svg" },
+      findByKey(host, key) {
+        if (host === "et" && key === "beautify") return { category: "beautify", icon: "images/icons/polish.svg" };
+        if (host === "et" && key === "centerAll") return { category: "beautify" };
+        return null;
+      }
+    }
+  });
+  assert.equal(sandbox.GetImage({ id: "quick.et.beautify" }), "images/icons/polish.png");
+  assert.equal(sandbox.GetImage({ id: "quick.et.centerAll" }), "images/icons/brush.png");
+});
+
 test("ribbon 生成器为每个按钮输出独立的 onAction / getImage 回调名", () => {
   assert.match(genRibbonJs, /function actionCallbackName/);
   assert.match(genRibbonJs, /function imageCallbackName/);
@@ -613,7 +628,7 @@ test("PDF ribbon 按钮带静态 PNG image，兼容不拉取 getImage 路径的 
   assert.match(pdfRibbonXml, /id="openWpsAiPane"[^>]*image="images\/ai\.png"/);
   assert.match(pdfRibbonXml, /id="quick\.pdf\.parallelTranslate"[^>]*image="images\/icons\/translate\.png"/);
   assert.match(pdfRibbonXml, /id="quick\.pdf\.summary"[^>]*image="images\/icons\/document\.png"/);
-  assert.match(pdfRibbonXml, /id="quick\.pdf\.qa"[^>]*image="images\/icons\/document\.png"/);
+  assert.match(pdfRibbonXml, /id="quick\.pdf\.qa"[^>]*image="images\/icons\/edit\.png"/);
   assert.match(pdfRibbonXml, /id="quick\.pdf\.suggest"[^>]*image="images\/icons\/wand\.png"/);
   assert.match(genRibbonJs, /function buttonAttrs/, "静态 image 属性应由生成器统一输出");
 });

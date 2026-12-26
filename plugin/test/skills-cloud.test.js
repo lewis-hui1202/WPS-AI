@@ -43,6 +43,20 @@ test("parseCloudIndex: 数组形态 + 去重 + 丢弃无内容来源", () => {
   assert.strictEqual(out[0].content, "内容A");
 });
 
+test("matchSkills 只返回和当前这句话相关的技能", () => {
+  const S = load();
+  const research = S.addUser({ name: "市场调研写法", description: "做市场调研报告时使用", content: "先列数据来源" });
+  const meeting = S.addUser({ name: "会议纪要", description: "整理会议纪要", content: "按议题分段" });
+  S.setEnabled(research.id, true);
+  S.setEnabled(meeting.id, true);
+  const hit = S.matchSkills("帮我写一份市场调研报告", { host: "wps", limit: 4 });
+  assert.ok(S.isEnabled(research.id), "用户技能应已启用");
+  assert.ok(S.getEnabledSkills().some((s) => s.id === research.id), "启用列表应含该技能");
+  assert.ok(hit.some((s) => s.name === "市场调研写法"), "命中：" + hit.map((s) => s.name).join(","));
+  assert.ok(!hit.some((s) => s.name === "会议纪要"));
+  assert.deepStrictEqual(S.matchSkills("你好"), []);
+});
+
 test("parseCloudIndex: 垃圾输入 → []", () => {
   const S = load();
   assert.deepStrictEqual(S.parseCloudIndex(null), []);

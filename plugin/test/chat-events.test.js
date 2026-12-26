@@ -71,6 +71,21 @@ test("ribbon 快捷指令 quickAction 全程透传（v2 事件 + legacy 转换�
   assert.deepEqual(legacy.quickAction, { label: "全文总结" });
 });
 
+test("引导补充消息 steer 全程透传（v2 事件 + legacy 转换）", () => {
+  const events = loadChatEvents();
+  // 普通消息不带 steer
+  assert.equal(events.userMessageEvent("普通", [], null).steer, undefined);
+  // 运行中追加的引导消息带 steer:true
+  const ev = events.userMessageEvent("做完表格也要美化一下", [], null, { steer: true });
+  assert.equal(ev.type, "message.end");
+  assert.equal(ev.role, "user");
+  assert.equal(ev.steer, true);
+  const legacy = events.toLegacyEvent(ev);
+  assert.equal(legacy.type, "user");
+  assert.equal(legacy.steer, true);
+  assert.equal(events.toLegacyEvent(events.userMessageEvent("普通", [])).steer, false);
+});
+
 test("converts standard events back to legacy UI events", () => {
   const events = loadChatEvents();
   const legacy = events.toLegacyEvent({

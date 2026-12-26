@@ -92,9 +92,6 @@ const requirements = computed(() => [
 <template>
   <section class="doc-hero">
     <div class="container">
-      <div class="doc-badge">
-        <Icon name="file-text" :size="14" /> {{ $t('docs.badge', { version: siteVersion }) }}
-      </div>
       <h1>{{ $t('docs.h1') }}</h1>
       <p class="lead">{{ $t('docs.lead') }}</p>
     </div>
@@ -102,20 +99,17 @@ const requirements = computed(() => [
 
   <div class="container doc-layout">
     <aside class="toc">
-      <div class="toc-title"><Icon name="menu" :size="14" /> {{ $t('docs.toc_title') }}</div>
+      <div class="toc-title"><Icon name="book" :size="15" /> {{ $t('docs.toc_title') }}</div>
       <ul>
         <li v-for="s in sections" :key="s.id">
-          <a :href="`#${s.id}`">
-            <Icon name="chevron-right" :size="12" />
-            {{ s.label }}
-          </a>
+          <a :href="`#${s.id}`">{{ s.label }}</a>
         </li>
       </ul>
     </aside>
 
     <article class="doc-body">
       <section id="overview" class="doc-section">
-        <h2>{{ $t('docs.sections.overview') }}</h2>
+        <h2 class="doc-h2"><span class="doc-ico"><Icon name="layers" :size="18" /></span><span>{{ $t('docs.sections.overview') }}</span></h2>
         <div class="mode-grid">
           <div v-for="(m, i) in modes" :key="i" class="mode-card">
             <div class="mode-head">
@@ -127,13 +121,13 @@ const requirements = computed(() => [
           </div>
         </div>
         <div class="callout">
-          <Icon name="alert" :size="18" />
+          <Icon name="info" :size="18" />
           <div>{{ $t('docs.callout_overview') }}</div>
         </div>
       </section>
 
       <section id="windows" class="doc-section">
-        <h2><Icon name="windows" :size="22" /> {{ $t('docs.sections.windows') }}</h2>
+        <h2 class="doc-h2"><span class="doc-ico"><Icon name="windows" :size="18" /></span><span>{{ $t('docs.sections.windows') }}</span></h2>
         <p class="muted">{{ $t('docs.recommend_gui') }}</p>
         <ol class="step-list">
           <li v-for="(s, i) in winSteps" :key="i">
@@ -154,7 +148,7 @@ const requirements = computed(() => [
       </section>
 
       <section id="macos" class="doc-section">
-        <h2><Icon name="apple" :size="22" /> {{ $t('docs.sections.macos') }}</h2>
+        <h2 class="doc-h2"><span class="doc-ico"><Icon name="apple" :size="18" /></span><span>{{ $t('docs.sections.macos') }}</span></h2>
         <p class="muted">{{ $t('docs.recommend_pkg') }}</p>
         <ol class="step-list">
           <li v-for="(s, i) in macSteps" :key="i">
@@ -175,7 +169,7 @@ const requirements = computed(() => [
       </section>
 
       <section id="linux" class="doc-section">
-        <h2><Icon name="linux" :size="22" /> {{ $t('docs.sections.linux') }}</h2>
+        <h2 class="doc-h2"><span class="doc-ico"><Icon name="linux" :size="18" /></span><span>{{ $t('docs.sections.linux') }}</span></h2>
         <p class="muted">{{ $t('docs.linux_intro') }}</p>
 
         <div class="linux-fmt-grid">
@@ -219,7 +213,7 @@ ls ~/.config/Kingsoft/Office6/jsaddons/publish.xml</code></pre>
       </section>
 
       <section id="requirements" class="doc-section">
-        <h2>{{ $t('docs.sections.requirements') }}</h2>
+        <h2 class="doc-h2"><span class="doc-ico"><Icon name="shield" :size="18" /></span><span>{{ $t('docs.sections.requirements') }}</span></h2>
         <div class="req-table">
           <div class="req-row req-head">
             <div>{{ $t('docs.req_col1') }}</div>
@@ -242,10 +236,10 @@ ls ~/.config/Kingsoft/Office6/jsaddons/publish.xml</code></pre>
       </section>
 
       <section id="debug" class="doc-section">
-        <h2>{{ $t('docs.sections.debug') }}</h2>
+        <h2 class="doc-h2"><span class="doc-ico"><Icon name="terminal" :size="18" /></span><span>{{ $t('docs.sections.debug') }}</span></h2>
         <p>{{ $t('docs.debug_intro') }}</p>
 
-        <h3><Icon name="windows" :size="18" /> {{ $t('docs.debug_win') }}</h3>
+        <h3 class="doc-h3"><Icon name="windows" :size="16" /><span>{{ $t('docs.debug_win') }}</span></h3>
         <ol class="step-list">
           <li v-for="(s, i) in debugWinSteps" :key="i">
             <span class="step-num">{{ i + 1 }}</span>
@@ -253,7 +247,7 @@ ls ~/.config/Kingsoft/Office6/jsaddons/publish.xml</code></pre>
           </li>
         </ol>
 
-        <h3><Icon name="apple" :size="18" /> {{ $t('docs.debug_mac') }}</h3>
+        <h3 class="doc-h3"><Icon name="apple" :size="16" /><span>{{ $t('docs.debug_mac') }}</span></h3>
         <ol class="step-list">
           <li v-for="(s, i) in debugMacSteps" :key="i">
             <span class="step-num">{{ i + 1 }}</span>
@@ -261,7 +255,7 @@ ls ~/.config/Kingsoft/Office6/jsaddons/publish.xml</code></pre>
           </li>
         </ol>
 
-        <h3><Icon name="linux" :size="18" /> {{ $t('docs.debug_linux') }}</h3>
+        <h3 class="doc-h3"><Icon name="linux" :size="16" /><span>{{ $t('docs.debug_linux') }}</span></h3>
         <ol class="step-list">
           <li v-for="(s, i) in debugLinuxSteps" :key="i">
             <span class="step-num">{{ i + 1 }}</span>
@@ -271,7 +265,7 @@ ls ~/.config/Kingsoft/Office6/jsaddons/publish.xml</code></pre>
       </section>
 
       <section id="faq" class="doc-section">
-        <h2>{{ $t('docs.sections.faq') }}</h2>
+        <h2 class="doc-h2"><span class="doc-ico"><Icon name="help-circle" :size="18" /></span><span>{{ $t('docs.sections.faq') }}</span></h2>
         <div class="faq-list">
           <details v-for="(f, i) in faqs" :key="i" class="faq">
             <summary>

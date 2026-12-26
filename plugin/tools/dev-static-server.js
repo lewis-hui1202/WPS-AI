@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 const http = require("http");
+const crypto = require("crypto");
 const { applyRibbonPosition, readRibbonPosition } = require("./ribbon-position");
 const fs = require("fs");
 const path = require("path");
@@ -74,6 +75,40 @@ function logAccess(req, status, extra) {
   const ua = String(req.headers["user-agent"] || "-").slice(0, 120);
   const tail = extra ? ` ${extra}` : "";
   console.log(`[static] ${ts} ${req.method} ${req.url} -> ${status}${tail} ua="${ua}"`);
+}
+
+// 开发页面靠这个签名判断源码是否变了：变了就整页重载。
+// 只扫插件会改的文件，跳过 vendor 之类的静态库。
+const BUILD_SCAN_SKIP_DIRS = new Set(["vendor", "node_modules", "runtime", "test", "tools", "skills"]);
+function collectBuildStamps(dir, out) {
+  let entries;
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return; }
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (BUILD_SCAN_SKIP_DIRS.has(entry.name)) continue;
+      collectBuildStamps(full, out);
+    } else if (/\.(js|css|html)$/i.test(entry.name)) {
+      try {
+        const stat = fs.statSync(full);
+        out.push(`${path.relative(root, full)}:${stat.size}:${Math.round(stat.mtimeMs)}`);
+      } catch (e) {}
+    }
+  }
+}
+function devBuildSignature() {
+  const stamps = [];
+  collectBuildStamps(path.join(root, "js"), stamps);
+  collectBuildStamps(path.join(root, "css"), stamps);
+  for (const name of ["taskpane.html", "index.html", "main.js", "manifest.json"]) {
+    try {
+      const full = path.join(root, name);
+      const stat = fs.statSync(full);
+      stamps.push(`${name}:${stat.size}:${Math.round(stat.mtimeMs)}`);
+    } catch (e) {}
+  }
+  stamps.sort();
+  return crypto.createHash("sha1").update(stamps.join("|")).digest("hex").slice(0, 16);
 }
 
 function serve(req, res, filePath) {
@@ -197,6 +232,13 @@ const server = http.createServer((req, res) => {
       const event = parsed.searchParams.get("event") || "";
       const data = parsed.searchParams.get("data") || "";
       logAccess(req, 204, `trace=${event}${data ? ` data=${data.slice(0, 160)}` : ""}`);
+      return;
+    }
+    if (requestPath === "/__dev_build") {
+      // 页面每 1.5s 轮询一次，不打访问日志，免得刷屏。
+      setCors(res);
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(JSON.stringify({ ok: true, sig: devBuildSignature() }));
       return;
     }
     if (requestPath === "/health" || requestPath === "/_health" || requestPath === "/healthz") {

@@ -110,6 +110,30 @@ function isDevPublishLine(line) {
   return /<jspluginonline/i.test(line) && /name="lingxi-ai(-dev[A-Za-z0-9_-]*)?"/i.test(line);
 }
 
+function buildWindowsDebugPublishXml(existingXml, options = {}) {
+  const addonType = options.addonType || "wps";
+  const name = options.name || "lingxi-ai-dev";
+  const port = options.port || 3889;
+  const kept = getKeptWindowsPublishLines(existingXml)
+    .map((line) => String(line).trimEnd())
+    .filter((line) => {
+      const t = line.trim();
+      if (!t) return false;
+      if (/^<\?xml\b/i.test(t)) return false;
+      if (/^<\/?jsplugins\b/i.test(t)) return false;
+      return true;
+    });
+  const entry = `  <jspluginonline name="${escapeXml(name)}" type="${escapeXml(addonType)}" url="http://127.0.0.1:${escapeXml(port)}/" debug="" enable="enable_dev" install="null"/>`;
+  return [
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+    "<jsplugins>",
+    ...kept,
+    entry,
+    "</jsplugins>",
+    ""
+  ].join("\n");
+}
+
 function getKeptWindowsPublishLines(xml) {
   // 保留除 dev 自己条目外的所有行：安装版 lingxi-ai-{wps,et,wpp,pdf}、其它厂商插件、
   // 离线 <jsplugin>、xml 声明与 <jsplugins> 容器标签都原样留下（保持原格式，不重排）。
@@ -264,6 +288,7 @@ function cleanMacAuthCache(options = {}) {
 
 module.exports = {
   buildDevPublishXml,
+  buildWindowsDebugPublishXml,
   cleanMacAuthCache,
   getMacAuthAddinPaths,
   getMacPublishPaths,

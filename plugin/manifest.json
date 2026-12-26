@@ -1,7 +1,7 @@
 {
   "name": "文小舟",
   "addonType": "wps",
-  "version": "1.4.8",
+  "version": "1.4.9",
   "description": "文小舟 WPS 加载项：通过 ChatGPT OAuth 登录并调用 OpenAI Responses API。",
   "author": "lingxi-ai",
   "homepage": "index.html",

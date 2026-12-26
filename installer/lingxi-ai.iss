@@ -7,13 +7,13 @@
 ; 编译前先确保 plugin\runtime\node-win-x64\node.exe 存在
 ;   cd plugin && node tools\bundle-node.js
 ;
-; 产物：dist\lingxi-ai-1.4.8-setup.exe
+; 产物：dist\lingxi-ai-1.4.9-setup.exe
 
 #define MyAppName "文小舟"
 #define MyAppNameEn "Wenxiaozhou"
 ; build.bat 会从 plugin/package.json 传入版本；直接运行 ISCC 时保留默认值。
 #ifndef MyAppVersion
-#define MyAppVersion "1.4.8"
+#define MyAppVersion "1.4.9"
 #endif
 #define MyAppPublisher "文小舟"
 #define MyAppURL "https://github.com/lewis-hui1202/WPS-AI"
@@ -74,10 +74,21 @@ Filename: "{app}\plugin\tools\pre-uninstall-windows.bat"; Flags: runhidden waitu
 
 [Code]
 function InitializeSetup(): Boolean;
+var
+  WindowsVersion: TWindowsVersion;
 begin
-  // 安装前检查 runtime/node-win-x64/node.exe 是否在源目录存在（编译时打包进 .exe）
-  // 这里我们用编译时检查代替——如果 ISCC 找不到 runtime/ 文件,编译就会报错,
-  // 所以运行时不需要再做安全网。
+  // 只支持 Windows 10 及以上（NT 10.0）。内置 Node 运行时和 WebView2 在
+  // Windows 7/8/8.1 上无法正常运行，直接提示并中止安装，避免装出一个打不开的壳。
+  GetWindowsVersionEx(WindowsVersion);
+  if WindowsVersion.Major < 10 then begin
+    MsgBox(
+      '文小舟 仅支持 Windows 10 及以上版本。' + #13#10 + #13#10 +
+      '当前系统版本为 Windows ' + Format('%d.%d.%d', [WindowsVersion.Major, WindowsVersion.Minor, WindowsVersion.Build]) + '，版本过低，安装已停止。' + #13#10 +
+      '请升级系统到 Windows 10 或更高版本后再安装。',
+      mbError, MB_OK);
+    Result := False;
+    Exit;
+  end;
   Result := True;
 end;
 

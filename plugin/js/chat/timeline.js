@@ -155,14 +155,35 @@
     const m = meta || {};
     const parts = [];
     if (m.model) parts.push(String(m.model));
-    if (Number.isFinite(m.elapsedMs)) parts.push((m.elapsedMs / 1000).toFixed(1) + "s");
+    if (Number.isFinite(m.elapsedMs)) {
+      const durTxt = formatDuration(m.elapsedMs);
+      if (durTxt) parts.push(durTxt);
+    }
     return parts.join(" · ");
   }
 
-  // 单步耗时展示：0.1s 精度（与轮 meta 同款）。非法/负值 → 空串（不显示）。
-  function fmtDur(ms) {
+  function pad2(n) {
+    return n < 10 ? "0" + n : String(n);
+  }
+
+  // 耗时展示（轮 meta / 单步 / run 合计 / 会话统计共用）：
+  //   60 秒以内保留 0.1s 精度（「12.4s」「0.3s」）——和以前一致；
+  //   满 60 秒换成钟表式「6分32秒」「1时05分03秒」——几百秒的长任务不用心算。
+  // 非法/负值 → 空串（不显示）。
+  function formatDuration(ms) {
     if (!Number.isFinite(ms) || ms < 0) return "";
-    return (ms / 1000).toFixed(1) + "s";
+    const total = Math.round(ms / 1000);
+    if (total < 60) return (ms / 1000).toFixed(1) + "s";
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    if (h > 0) return i18nText("{h}时{m}分{s}秒", { h: h, m: pad2(m), s: pad2(s) });
+    return i18nText("{m}分{s}秒", { m: m, s: pad2(s) });
+  }
+
+  // 单步耗时展示：与轮 meta 同一套格式。
+  function fmtDur(ms) {
+    return formatDuration(ms);
   }
 
   function stepDetailText(step) {
@@ -257,9 +278,49 @@
     }
   }
 
+  // 思考过程滚动条：只保留最近 max 个字（默认 20），首尾各几个字透明度逐级降低（两端淡出）。
+  // 流式思考时每来一个 chunk 都用累积全文重建 → 窗口随新字符自然向前滚动。
+  // live 与 replay 共用同一份计算，保证两路 DOM 一致。
+  const REASONING_MARQUEE_MAX = 20;
+  function buildReasoningMarquee(text, max) {
+    const limit = Number.isFinite(max) && max > 0 ? Math.floor(max) : REASONING_MARQUEE_MAX;
+    const flat = String(text || "").replace(/\s+/g, " ").trim();
+    const chars = Array.from(flat).slice(-limit);
+    const edge = Math.min(4, Math.floor(chars.length / 4));
+    const items = chars.map((ch, i) => {
+      const dist = Math.min(i, chars.length - 1 - i);
+      const opacity = dist < edge ? (0.28 + 0.72 * ((dist + 1) / (edge + 1))) : 1;
+      return { ch: ch, opacity: opacity.toFixed(2) };
+    });
+    return { chars: items, text: chars.join("") };
+  }
+  function escapeMarqueeHtml(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+  // 字符串形态（app.js 的进度条 / live-status 用 innerHTML 写入）
+  function reasoningMarqueeHtml(text, max) {
+    const m = buildReasoningMarquee(text, max);
+    return '<span class="think-marquee">' + m.chars.map((c) => (
+      '<span style="opacity:' + c.opacity + '">' + escapeMarqueeHtml(c.ch) + "</span>"
+    )).join("") + "</span>";
+  }
+  // DOM 形态（时间轴里用，逐字 textContent，不拼 HTML）
+  function makeMarqueeNode(doc, text) {
+    const wrap = doc.createElement("span");
+    wrap.className = "think-marquee";
+    const m = buildReasoningMarquee(text);
+    for (const c of m.chars) {
+      const sp = doc.createElement("span");
+      sp.textContent = c.ch;
+      if (sp.style) sp.style.opacity = c.opacity;
+      wrap.appendChild(sp);
+    }
+    return wrap;
+  }
+
   // run 摘要展开体里的一项，按原始顺序渲染（run 只含 tool / reasoning）：
   // - tool     → 复用 makeToolRow（名称/状态/args/result，textContent）
-  // - reasoning→ 思考文本（textContent）
+  // - reasoning→ 「思考过程」+ 单行滚动条（只显示最近 20 个字，首尾淡出）；完整思考放 title
   function renderRunItem(item) {
     const doc = document;
     if (item.kind === "tool") return makeToolRow(item).row;
@@ -286,7 +347,8 @@
       d.appendChild(hd);
       const body = doc.createElement("div");
       body.className = "tl-proc-reasoning-text";
-      body.textContent = item.text || "";
+      if (item.text) body.setAttribute("title", item.text);
+      body.appendChild(makeMarqueeNode(doc, item.text || ""));
       d.appendChild(body);
       return d;
     }
@@ -307,6 +369,13 @@
     el.className = "tl-step tl-step-process";
     el.setAttribute("data-expandable", "1");
 
+    // 运行态：工具或思考还有 running → 头部进入「进行中」样式（错误优先于进行中）。
+    // 收起头同时带一条实时预览：正在执行的工具名 / 正在流式输出的思考尾巴。
+    const baseStatus = runStatus(list);
+    const anyRunning = list.some((s) => s && s.status === "running");
+    const displayStatus = baseStatus === "error" ? "error" : (baseStatus === "running" || anyRunning ? "running" : "ok");
+    if (displayStatus === "running") el.className = "tl-step tl-step-process is-running";
+
     const head = doc.createElement("div");
     head.className = "tl-step-head";
 
@@ -318,7 +387,43 @@
     const nameEl = doc.createElement("span");
     nameEl.className = "tl-step-name";
     nameEl.textContent = runLabel(list);
-    head.appendChild(nameEl);
+    // 收起头的实时预览：
+    // - 纯思考 run：滚动展示最近 ≤20 个字（首尾淡出），没展开也能看到"AI 正在想什么"；
+    // - 进行中的 run：显示当前那一步（工具显示名 / 正在输出的思考），做完后收起头只留计数。
+    let previewNode = null;
+    const lastReasoning = toolCountOf(list) === 0
+      ? list.filter((s) => s.kind === "reasoning" && String(s.text || "").trim()).pop()
+      : null;
+    if (lastReasoning) {
+      previewNode = doc.createElement("span");
+      previewNode.className = "tl-step-preview";
+      previewNode.appendChild(makeMarqueeNode(doc, lastReasoning.text || ""));
+    } else if (displayStatus === "running") {
+      let runningTool = null;
+      let runningReasoning = null;
+      for (let i = list.length - 1; i >= 0; i--) {
+        const s = list[i];
+        if (!s || s.status !== "running") continue;
+        if (s.kind === "tool") { runningTool = s; break; }
+        if (s.kind === "reasoning" && !runningReasoning && String(s.text || "").trim()) runningReasoning = s;
+      }
+      if (runningTool) {
+        previewNode = doc.createElement("span");
+        previewNode.className = "tl-step-preview tl-step-live";
+        previewNode.textContent = i18nText("正在执行 {name}", { name: toolDisplayName(runningTool) });
+      } else if (runningReasoning) {
+        previewNode = doc.createElement("span");
+        previewNode.className = "tl-step-preview";
+        previewNode.appendChild(makeMarqueeNode(doc, runningReasoning.text));
+      }
+    }
+    if (previewNode) {
+      nameEl.className = "tl-step-name tl-step-name--compact";
+      head.appendChild(nameEl);
+      head.appendChild(previewNode);
+    } else {
+      head.appendChild(nameEl);
+    }
 
     // 收起行也显示这一段的总耗时（各工具/思考耗时之和），不用展开就能看到。
     // 放独立 span（非 .tl-step-name），railItems 只比 label/status/计数，不影响 live==replay。
@@ -332,7 +437,7 @@
     }
 
     const statusEl = doc.createElement("span");
-    statusEl.className = "tl-step-status tl-step-status-" + runStatus(list);
+    statusEl.className = "tl-step-status tl-step-status-" + displayStatus;
     head.appendChild(statusEl);
 
     el.appendChild(head);
@@ -422,6 +527,17 @@
       on(toggle, "click", () => { toggleHidden(detail); });
 
       body.appendChild(row);
+    } else if (o.steer) {
+      // 运行中追加的「引导 / 补充」消息：和普通用户气泡同款同位置，前面多一个「补充」小标签
+      wrap.setAttribute("data-steer", "1");
+      const tag = doc.createElement("span");
+      tag.className = "tl-steer-tag";
+      tag.textContent = i18nText("补充");
+      body.appendChild(tag);
+      const textEl = doc.createElement("span");
+      textEl.className = "tl-steer-text";
+      textEl.textContent = o.text || "";
+      body.appendChild(textEl);
     } else {
       body.textContent = o.text || "";
     }
@@ -448,11 +564,81 @@
     metaEl.textContent = formatMeta(meta);
     wrap.appendChild(metaEl);
 
+    const stepsPill = doc.createElement("button");
+    stepsPill.type = "button";
+    stepsPill.className = "tl-steps-pill hidden";
+    stepsPill.setAttribute("aria-expanded", "false");
+    wrap.appendChild(stepsPill);
+
+    const stepsPanel = doc.createElement("div");
+    stepsPanel.className = "tl-steps-panel hidden";
+    wrap.appendChild(stepsPanel);
+
     const rail = doc.createElement("div");
     rail.className = "tl-rail";
     wrap.appendChild(rail);
 
-    return { wrap: wrap, metaEl: metaEl, rail: rail };
+    return { wrap: wrap, metaEl: metaEl, stepsPill: stepsPill, stepsPanel: stepsPanel, rail: rail };
+  }
+
+  const STEP_STATUS_TEXT = {
+    pending: "待处理",
+    in_progress: "进行中",
+    completed: "已完成",
+    failed: "失败",
+    skipped: "已跳过"
+  };
+
+  function renderStepsIntoTurn(turnEl, todos, opts) {
+    if (!turnEl || typeof turnEl.querySelector !== "function") return false;
+    const pill = turnEl.querySelector(".tl-steps-pill");
+    const panel = turnEl.querySelector(".tl-steps-panel");
+    if (!pill || !panel) return false;
+    const list = Array.isArray(todos) ? todos : [];
+    if (!list.length) {
+      pill.classList.add("hidden");
+      panel.classList.add("hidden");
+      panel.innerHTML = "";
+      return false;
+    }
+    const o = opts || {};
+    const done = list.filter((t) => t && (t.status === "completed" || t.status === "skipped")).length;
+    const total = list.length;
+    const allDone = total > 0 && done === total;
+    const collapsed = !!o.collapsed;
+
+    pill.classList.remove("hidden");
+    pill.classList.toggle("is-done", allDone);
+    pill.classList.toggle("is-expanded", !collapsed);
+    pill.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    pill.setAttribute("title", collapsed ? "展开任务进度" : "收起任务进度");
+    const iconSvg = allDone
+      ? `<svg class="tl-steps-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="8.5 12.5 11 15 15.5 9.5"/></svg>`
+      : `<svg class="tl-steps-icon is-running" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" opacity="0.3"/><path d="M21 12a9 9 0 0 0-9-9"/></svg>`;
+    const chevSvg = `<svg class="tl-steps-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"/></svg>`;
+    pill.innerHTML = `${iconSvg}<span class="tl-steps-label">${done}/${total} steps</span>${chevSvg}`;
+
+    if (typeof o.onToggle === "function" && !pill.__tlToggleBound) {
+      pill.__tlToggleBound = true;
+      pill.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (typeof pill.__tlOnToggle === "function") pill.__tlOnToggle();
+      });
+    }
+    pill.__tlOnToggle = o.onToggle || null;
+
+    panel.classList.toggle("hidden", collapsed);
+    panel.innerHTML = list.map((t) => {
+      const st = String(t?.status || "pending");
+      const label = STEP_STATUS_TEXT[st] || STEP_STATUS_TEXT.pending;
+      const safeTitle = String(t?.title || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+      return `<div class="chat-todo-item ${st}">
+        <span class="chat-todo-dot" aria-hidden="true"></span>
+        <span class="chat-todo-text" title="${safeTitle}">${safeTitle}</span>
+        <span class="chat-todo-status">${label}</span>
+      </div>`;
+    }).join("");
+    return true;
   }
 
   // 展开一个 run 摘要节点的展开体（去掉 hidden）。
@@ -641,6 +827,31 @@
     function setMeta(meta) {
       shell.metaEl.textContent = formatMeta(meta);
     }
+    function setSteps(todos, opts) {
+      return renderStepsIntoTurn(shell.wrap, todos, opts);
+    }
+
+    let liveStatusEl = null;
+    function setLiveStatus(html, isHtml) {
+      if (!html) {
+        if (liveStatusEl) liveStatusEl.classList.add("hidden");
+        return;
+      }
+      if (!liveStatusEl) {
+        liveStatusEl = document.createElement("div");
+        liveStatusEl.className = "tl-live-status";
+        rail.appendChild(liveStatusEl);
+      }
+      liveStatusEl.classList.remove("hidden");
+      if (isHtml) liveStatusEl.innerHTML = html;
+      else liveStatusEl.textContent = html;
+    }
+    function clearLiveStatus() {
+      if (liveStatusEl) {
+        liveStatusEl.remove();
+        liveStatusEl = null;
+      }
+    }
 
     return {
       node: shell.wrap,
@@ -654,7 +865,10 @@
       finalizeText: finalizeText,
       sealText: sealText,
       addError: addError,
-      setMeta: setMeta
+      setMeta: setMeta,
+      setSteps: setSteps,
+      setLiveStatus: setLiveStatus,
+      clearLiveStatus: clearLiveStatus
     };
   }
 
@@ -671,10 +885,14 @@
     buildTurnSteps,
     buildTurnItems,
     stepStatusFromResult,
+    formatDuration,
     buildRunSummary,
+    buildReasoningMarquee,
+    reasoningMarqueeHtml,
     renderUserMessage,
     renderAssistantTurn,
     beginAssistantTurn,
+    renderStepsIntoTurn,
     renderErrorMessage
   };
 })(window);

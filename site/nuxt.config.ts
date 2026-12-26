@@ -24,13 +24,13 @@ export default defineNuxtConfig({
   app: {
     buildAssetsDir: `/_nuxt/v${VERSION}/`,
     head: {
-      title: '文小舟 · WPS Office 多宿主 AI 助手 · 下载',
+      title: '文小舟 · WPS Office 多宿主 AI 助手',
       meta: [
         { charset: 'utf-8' },
         { name: 'viewport', content: 'width=device-width, initial-scale=1' },
         {
           name: 'description',
-          content: '文小舟：一个 TaskPane 兼容 WPS 文字 / 表格 / 演示 / PDF 四端，挂多家 AI（Codex / OpenAI / Anthropic / Gemini / Azure / OpenAI 兼容）+ MCP 双向，AI 通过工具调用直接读写文档。'
+          content: '文小舟：一个侧边栏覆盖 WPS 文字、表格、演示与 PDF 四端，连接 15 家主流大模型、7 路生图渠道与 MCP，通过 200 个工具直接读写文档。'
         },
         // 站点级常量 OG / Twitter（逐页 title/description/url 由各页 useSeoMeta 覆盖）
         { property: 'og:site_name', content: '文小舟 · WPS Office AI 助手' },
@@ -40,8 +40,27 @@ export default defineNuxtConfig({
         { name: 'twitter:image', content: 'https://wps-ai.llteac.cn/og-cover.png' }
       ],
       link: [
-        { rel: 'icon', type: 'image/png', href: '/logo.png' }
-      ]
+        { rel: 'icon', type: 'image/png', href: '/logo.png' },
+        { rel: 'preconnect', href: 'https://fonts.googleapis.com' },
+        { rel: 'preconnect', href: 'https://fonts.gstatic.com', crossorigin: '' },
+        {
+          rel: 'stylesheet',
+          href: 'https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..800;1,9..40,400..700&family=Noto+Sans+SC:wght@400;500;600;700;800&display=swap'
+        }
+      ],
+      script:
+        process.env.NODE_ENV === 'production'
+          ? [
+              {
+                id: 'LA_COLLECT',
+                charset: 'UTF-8',
+                src: 'https://sdk.51.la/js-sdk-pro.min.js'
+              },
+              {
+                innerHTML: 'LA.init({id:"3SGDgSsPnZ4HDUcJ",ck:"3SGDgSsPnZ4HDUcJ",autoTrack:true})'
+              }
+            ]
+          : []
     }
   },
   css: ['~/assets/css/main.css'],
@@ -61,6 +80,7 @@ export default defineNuxtConfig({
     lazy: true,
     langDir: 'locales',
     defaultLocale: 'zh',
-    strategy: 'prefix_except_default' // 中文保持在 /，英文在 /en
+    strategy: 'prefix_except_default', // 中文保持在 /，英文在 /en
+    detectBrowserLanguage: false // 静态生成站禁用 cookie 自动跳转，避免 / 与 /en 水合错位
   }
 })

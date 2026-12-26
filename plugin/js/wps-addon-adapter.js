@@ -226,7 +226,14 @@
     try { if (app.ActivePDFDocument) return "pdf"; } catch (e) {}
     try { if (app.ActiveWorkbook) return "et"; } catch (e) {}
     try { if (app.ActivePresentation) return "wpp"; } catch (e) {}
-    try { if (app.ActiveDocument) return "wps"; } catch (e) {}
+    try {
+      const ad = app.ActiveDocument;
+      if (ad) {
+        const docName = String(ad.FullName || ad.Name || "").trim();
+        if (/\.pdf$/i.test(docName)) return "pdf";
+        return "wps";
+      }
+    } catch (e) {}
     try { if (app.Workbooks) return "et"; } catch (e) {}
     try { if (app.Presentations) return "wpp"; } catch (e) {}
     try { if (app.Documents) return "wps"; } catch (e) {}
@@ -796,15 +803,7 @@
 
         if (pane && typeof pane.Visible === "boolean") {
           const wantShow = !pane.Visible;
-          // 只在"打开"方向做保存校验；"关闭"方向永远放行
-          if (wantShow) {
-            const chk = checkActiveDocSavedForAdapter(app);
-            if (!chk.ok) {
-              debugLog("toggleTaskPane.blocked.unsaved", { existingId, hint: chk.hint });
-              try { alert(chk.hint); } catch (e) {}
-              return true;
-            }
-          }
+          // 方案 B：打开面板永远放行，未保存/草稿状态由面板内轻提示条 + 写入时自动落草稿处理。
           pane.Visible = wantShow;
           // 每次"显示"时把默认宽度重新写一遍 —— dev 改 pickDefaultTaskPaneWidth 后立刻
           // 生效；生产用户手动 resize 后下次开会被重置，但开发体验优先。
@@ -821,13 +820,7 @@
           return true;
         }
 
-        // 首次创建 pane 也是"打开"方向，同样做保存校验
-        const chkCreate = checkActiveDocSavedForAdapter(app);
-        if (!chkCreate.ok) {
-          debugLog("toggleTaskPane.blocked.create-unsaved", { hint: chkCreate.hint });
-          try { alert(chkCreate.hint); } catch (e) {}
-          return true;
-        }
+        // 方案 B：首次创建 pane 放行；真正写入文档时由 WpsAiBackup.ensureDraftSaved 自动落盘到草稿目录。
 
         // 新 v key 下没找到 pane（首次创建 / 版本 bump 后） → 先清扫历史 v key 下的孤儿 pane
         cleanupLegacyTaskPanes(storageHost);
@@ -842,7 +835,7 @@
         }
         
         if (preferFloatingTaskPane()) {
-          // Linux：浮动窗格，尺寸/位置由 applyPaneFloatingLayout 一次性设定
+          // Linux/macOS：浮动窗格，尺寸/位置由 applyPaneFloatingLayout 一次性设定
           applyPaneFloatingLayout(pane);
         } else {
           // msoCTPDockPositionRight 枚举值通常是 2
@@ -895,19 +888,13 @@
   }
 
   function openTaskPaneAsDialogWithApp(app) {
-    const url = `${getUrlPath()}/taskpane.html?pane=dialog`;
+    const dlgId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    writeStorageItem(app, "lingxi_ai_active_dialog_id", dlgId);
+    const url = `${getUrlPath()}/taskpane.html?pane=dialog&dlg=${encodeURIComponent(dlgId)}`;
     const title = "文小舟";
     const width = Math.round(420 * (global.devicePixelRatio || 1));
     const height = Math.round(720 * (global.devicePixelRatio || 1));
-    // CreateTaskPane 路径已经做过保存校验；这里 fallback 到 ShowDialog 也补一道，避免漏判
-    {
-      const chk = checkActiveDocSavedForAdapter(app);
-      if (!chk.ok) {
-        debugLog("openTaskPaneAsDialog.blocked.unsaved", { hint: chk.hint });
-        try { alert(chk.hint); } catch (e) {}
-        return true;
-      }
-    }
+    // 方案 B：打开面板不阻塞，未保存/草稿状态由面板内轻提示条 + 写入时自动落草稿处理。
     if (app && typeof app.ShowDialog === "function") {
       traceStatic("adapter.openDialog.app", url);
       debugLog("openTaskPaneAsDialog.app", { url, width, height });
@@ -1049,6 +1036,27 @@
     try { return app.GetTaskPane(id); } catch (e) { return null; }
   }
 
+  // 关闭/收起当前 TaskPane。macOS/Linux 浮动窗格没有宿主标题栏关闭按钮，由页面内关闭按钮调用。
+  // 只切 Visible=false，不销毁 pane/CEF 页面；下次从 ribbon 打开复用同一实例。
+  function closeTaskPane() {
+    const app = getApplicationSync();
+    let pane = null;
+    try { pane = getCurrentTaskPane(); } catch (e) { pane = null; }
+    if (!pane) {
+      try { pane = recallTaskPane(app); } catch (e) { pane = null; }
+    }
+    if (!pane) return false;
+    try {
+      pane.Visible = false;
+      traceStatic("adapter.closeTaskPane.ok", "");
+      debugLog("closeTaskPane", { visible: pane.Visible });
+      return true;
+    } catch (e) {
+      debugLog("closeTaskPane.failed", { message: e?.message || String(e) });
+      return false;
+    }
+  }
+
   // 读取/设置 TaskPane 的停靠位置。WPS 沿用 MSO 枚举：
   //   0=Left, 1=Top, 2=Right(默认), 3=Bottom, 4=Floating
   function getTaskPaneDockPosition() {
@@ -1119,6 +1127,7 @@
     setupRibbon,
     showEntryHint,
     getCurrentTaskPane,
+    closeTaskPane,
     getTaskPaneDockPosition,
     setTaskPaneDockPosition,
     toggleTaskPaneDock,
@@ -1163,7 +1172,8 @@
   }
 
   // Windows 文字部分版本的 JS 停靠窗格会挡住 Ribbon 的鼠标事件，使用浮窗绕过。
-  // macOS 的停靠窗格和文档共享 OS 键盘焦点（Cmd+V 双插），也用独立浮窗。
+  // macOS 的 TaskPane（包括浮动模式）在部分 WPS 版本上仍会和文档共享 OS 键盘焦点（Cmd+V 双插），
+  // 恢复早期（304efc3^）的独立 ShowDialog 浮窗方案以彻底隔离焦点。
   // Linux 不用 ShowDialog：见 preferFloatingTaskPane 的说明。
   function preferDialogPaneForHost() {
     const platform = detectPanePlatform();
@@ -1180,8 +1190,6 @@
   //   软件合成），第 4 次窗口只剩白屏。
   //   TaskPane 是 Office 的老模型：CreateTaskPane 一次，之后只切 Visible，
   //   页面永远只有一个 —— 开合都不再新建 CEF 页面，也不会再白屏。
-  // 默认让它浮动（4），外观和原来的浮窗一致；WPS 不支持浮动时会退化成右侧停靠，
-  // 功能不受影响。
   const FLOATING_PANE_WIDTH = 480;
   const FLOATING_PANE_HEIGHT = 720;
   function preferFloatingTaskPane() {
@@ -1208,7 +1216,7 @@
   // 这里用 WPS 唯一支持的办法：先隐藏、再按原位置/原尺寸显示一次 —— 相当于让宿主
   // 重新 map 这个窗口，窗口管理器会把它抬到最前。
   //
-  // 只处理 Linux 浮动窗格（DockPosition=4）。停靠窗格是主窗口的一部分，点 ribbon 时
+  // 只处理 Linux/macOS 浮动窗格（DockPosition=4）。停靠窗格是主窗口的一部分，点 ribbon 时
   // 主窗口到前它自然就在前面，不需要也不应该 hide/show。
   // 只切 Visible，不新建 TaskPane/CEF 页面（否则会回到连续开关白屏的老问题）。
   const PANE_RAISE_HIDE_MS = 60;
@@ -1282,28 +1290,14 @@
       // Linux：复用同一个浮动 TaskPane（CreateTaskPane 一次 + 切 Visible），
       // 避免每次点击都新建 CEF 页面把渲染进程撑爆（详见 preferFloatingTaskPane）。
       if (preferFloatingTaskPane()) {
-        // 打开面板不写文档，但仍保持和原来 ShowDialog 路径一致的「未保存文档」提示，
-        // 避免用户以为面板能兜住未保存改动。
-        const chk = checkActiveDocSavedForAdapter(getApplicationSync());
-        if (!chk.ok) {
-          try { alert(chk.hint); } catch (e) {}
-          return true;
-        }
+        // 方案 B：打开面板永远放行，未保存/草稿状态由面板内轻提示条处理。
         return ensureTaskPaneVisible();
       }
       return toggleTaskPane();
     }
 
-    // 「文档未保存」拦截：在还没 ensureTaskPaneVisible / writeStorageItem 之前判断，
-    // 这样 alert 弹出来时 pane 完全不会打开，按钮像没点过一样。
-    // 跳过校验的情况：纯展示 modal（stylePreset / outline / materialLibrary），它们不改文档。
-    function blockedByUnsaved(skip) {
-      if (skip) return false;
-      const chk = checkActiveDocSavedForAdapter(getApplicationSync());
-      if (!chk.ok) {
-        try { alert(chk.hint); } catch (e) {}
-        return true;
-      }
+    // 方案 B：Ribbon 动作不再弹出硬阻塞 alert，统一交给面板内 ensureDraftSaved 自动落盘到草稿目录。
+    function blockedByUnsaved(_skip) {
       return false;
     }
 
@@ -1596,7 +1590,7 @@
     else if (id === "lingxiStyleBtn") resolved = "images/icons/palette.png";
     else if (id === "lingxiUnifyBtn") resolved = "images/icons/wand.png";
     else if (id === "lingxiDeAiBtn") resolved = "images/icons/scrub.png";
-    // 快捷指令按钮：id 形如 quick.<host>.<key>，按 category 取分类图标
+    // 快捷指令按钮：id 形如 quick.<host>.<key>，优先用指令自带的专属图标，否则按 category 取分类图标
     else if (id.startsWith("quick.")) {
       const parts = id.split(".");
       const host = parts[1];
@@ -1604,7 +1598,7 @@
       const action = global.WpsAiQuickActions?.findByKey?.(host, key);
       const cat = action?.category;
       const map = global.WpsAiQuickActions?.CATEGORY_ICON || {};
-      resolved = asPng(map[cat]);
+      resolved = action && action.icon ? asPng(action.icon) : asPng(map[cat]);
     }
     else {
       resolved = "images/ai.png";

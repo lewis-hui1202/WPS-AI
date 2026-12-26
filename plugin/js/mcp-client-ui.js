@@ -52,6 +52,7 @@
           <span class="mcp-type-badge">${esc(cfg.type)}</span>
           <span class="mcp-state"><i class="mcp-dot ${dot}"></i>${esc(stateText)}</span>
           <span class="mcp-card-actions">
+            <button type="button" class="ghost-btn compact-btn mcp-reconnect-btn" data-mcp-id="${esc(cfg.id)}" ${cfg.enabled ? "" : "disabled"}>重新连接</button>
             <button type="button" class="ghost-btn compact-btn mcp-edit-btn" data-mcp-id="${esc(cfg.id)}">编辑</button>
             <button type="button" class="ghost-btn compact-btn mcp-del-btn" data-mcp-id="${esc(cfg.id)}">删除</button>
           </span>
@@ -68,15 +69,31 @@
     const listEl = mount || document.getElementById("mcpClientList");
     const addBtn = document.getElementById("mcpClientAddBtn");
     if (!listEl) return;
+    if (listEl.dataset.mcpInitialized) return;
+    listEl.dataset.mcpInitialized = "1";
 
     function statusFor(id) {
       return (global.WpsAiMcpClient?.getStatus?.() || []).find((s) => s.id === id) || null;
     }
     function render() {
+      const expanded = new Set();
+      listEl.querySelectorAll('.mcp-client-card').forEach((card) => {
+        if (card.querySelector('details')?.open) expanded.add(card.dataset.mcpId);
+      });
+      const toolsOpen = new Set();
+      listEl.querySelectorAll('.mcp-tool-body:not(.hidden)').forEach((body) => {
+        toolsOpen.add(body.closest('.mcp-client-card').dataset.mcpId + "::" + body.previousElementSibling.dataset.mcpTool);
+      });
       const clients = getClients() || [];
       listEl.innerHTML = clients.length
         ? clients.map((c) => renderServiceCard(c, statusFor(c.id))).join("")
         : `<div class="muted">尚未配置任何 MCP 服务。点「+ 新增 MCP 服务」开始。</div>`;
+      listEl.querySelectorAll('.mcp-client-card').forEach((card) => {
+        if (expanded.has(card.dataset.mcpId)) card.querySelector('details').open = true;
+        card.querySelectorAll('.mcp-tool-head').forEach((head) => {
+          if (toolsOpen.has(card.dataset.mcpId + "::" + head.dataset.mcpTool)) head.nextElementSibling.classList.remove('hidden');
+        });
+      });
     }
 
     function genId() {
@@ -149,6 +166,12 @@
     }
     addBtn?.addEventListener("click", (e) => { e.stopPropagation(); showAddMenu(addBtn); });
     listEl.addEventListener("click", (e) => {
+      const reconnect = e.target.closest('.mcp-reconnect-btn');
+      if (reconnect) {
+        reconnect.disabled = true;
+        global.WpsAiMcpClient.reconnect(reconnect.dataset.mcpId, getClients() || []).finally(() => { reconnect.disabled = false; });
+        return;
+      }
       if (e.target.closest(".mcp-edit-btn")) { const id = e.target.getAttribute("data-mcp-id"); openForm((getClients() || []).find((c) => c.id === id)); return; }
       if (e.target.closest(".mcp-del-btn")) { const id = e.target.getAttribute("data-mcp-id"); if (confirm("删除该 MCP 服务？")) remove(id); return; }
       const head = e.target.closest(".mcp-tool-head");
@@ -159,6 +182,13 @@
     });
 
     global.WpsAiMcpClient?.onStatusChange?.(() => render());
+    let polling = false;
+    const timer = setInterval(async () => {
+      if (polling || document.hidden || listEl.closest('.settings-panel')?.classList.contains('hidden')) return;
+      polling = true;
+      try { await global.WpsAiMcpClient?.refreshStatus?.(); } finally { polling = false; }
+    }, 4000);
+    global.addEventListener?.('beforeunload', () => clearInterval(timer), { once: true });
     render();
   }
 
@@ -171,6 +201,13 @@
     }
     if ((existingClients || []).some((c) => c && c.id !== cfg.id && c.name === name)) {
       return "已存在同名服务，请换一个名称";
+    }
+    if (cfg.type === "stdio" && !String(cfg.command || "").trim()) return "请填写启动命令";
+    if (cfg.type === "sse") {
+      try {
+        const url = new URL(cfg.url);
+        if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return "请填写不含用户名密码的 HTTP 或 HTTPS 地址";
+      } catch (error) { return "请填写有效的 HTTP 或 HTTPS 地址"; }
     }
     return null;
   }
@@ -265,12 +302,12 @@
         </label>
         <div class="mcp-f-stdio">
           <label>命令 <input class="mcp-f-cmd" value="${esc(cfg.command || "")}" placeholder="npx" /></label>
-          <label>参数(空格分隔) <input class="mcp-f-args" value="${esc((cfg.args || []).join(" "))}" placeholder="-y @anthropic/mcp-filesystem /path" /></label>
-          <label>环境变量(KEY=VALUE 每行一条) <textarea class="mcp-f-env" rows="2">${esc(Object.entries(cfg.env || {}).map(([k, v]) => k + "=" + v).join("\n"))}</textarea></label>
+          <label>参数（每行一个，路径中的空格会保留）<textarea class="mcp-f-args" rows="3">${esc((cfg.args || []).join("\n"))}</textarea></label>
+          <details class="mcp-advanced" ${Object.keys(cfg.env || {}).length ? "open" : ""}><summary>高级配置</summary><label>环境变量(KEY=VALUE 每行一条) <textarea class="mcp-f-env" rows="2">${esc(Object.entries(cfg.env || {}).map(([k, v]) => k + "=" + v).join("\n"))}</textarea></label></details>
         </div>
         <div class="mcp-f-sse hidden">
           <label>URL <input class="mcp-f-url" value="${esc(cfg.url || "")}" placeholder="http://localhost:3000/mcp/sse" /></label>
-          <label>Headers(KEY=VALUE 每行一条) <textarea class="mcp-f-headers" rows="2">${esc(Object.entries(cfg.headers || {}).map(([k, v]) => k + "=" + v).join("\n"))}</textarea></label>
+          <details class="mcp-advanced" ${Object.keys(cfg.headers || {}).length ? "open" : ""}><summary>高级配置</summary><label>Headers(KEY=VALUE 每行一条) <textarea class="mcp-f-headers" rows="2">${esc(Object.entries(cfg.headers || {}).map(([k, v]) => k + "=" + v).join("\n"))}</textarea></label></details>
         </div>
         <label class="mcp-f-inline"><input type="checkbox" class="mcp-f-trusted" ${cfg.trusted ? "checked" : ""} /> 信任此服务（工具调用跳过确认）</label>
         <label class="mcp-f-inline"><input type="checkbox" class="mcp-f-enabled" ${cfg.enabled ? "checked" : ""} /> 启用</label>
@@ -314,7 +351,7 @@
       };
       if (curType === "stdio") {
         result.command = wrap.querySelector(".mcp-f-cmd").value.trim();
-        result.args = wrap.querySelector(".mcp-f-args").value.trim().split(/\s+/).filter(Boolean);
+        result.args = wrap.querySelector(".mcp-f-args").value.split(/\r?\n/).filter((arg) => arg.trim().length > 0);
         result.env = parseKV(wrap.querySelector(".mcp-f-env").value);
       } else {
         result.url = wrap.querySelector(".mcp-f-url").value.trim();
@@ -327,13 +364,28 @@
     wrap.querySelector(".mcp-f-save").addEventListener("click", () => {
       const result = readForm();
       const vErr = validateServiceConfig(result, existingClients);
-      if (vErr) { alert(vErr); return; }
+      if (vErr) {
+        const resultEl = wrap.querySelector(".mcp-f-test-result");
+        resultEl.className = "mcp-f-test-result err";
+        resultEl.setAttribute("role", "alert");
+        resultEl.textContent = vErr;
+        resultEl.scrollIntoView({ block: "nearest" });
+        return;
+      }
       close(); done(result);
     });
     // 测试连接：用当前表单内容临时建连，不保存、不影响已有连接
     wrap.querySelector(".mcp-f-test").addEventListener("click", async () => {
       const testBtn = wrap.querySelector(".mcp-f-test");
       const resultEl = wrap.querySelector(".mcp-f-test-result");
+      const validationError = validateServiceConfig(readForm(), existingClients);
+      if (validationError) {
+        resultEl.className = "mcp-f-test-result err";
+        resultEl.textContent = validationError;
+        return;
+      }
+      resultEl.setAttribute("role", "status");
+      resultEl.setAttribute("aria-live", "polite");
       resultEl.className = "mcp-f-test-result testing";
       resultEl.textContent = "测试连接中…";
       testBtn.disabled = true;

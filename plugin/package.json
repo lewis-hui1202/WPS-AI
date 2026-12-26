@@ -1,7 +1,7 @@
 {
   "name": "lingxi-ai",
   "addonType": "wps",
-  "version": "1.4.8",
+  "version": "1.4.9",
   "description": "文小舟 WPS Writer add-in, using ChatGPT OAuth and OpenAI Responses API.",
   "main": "index.html",
   "scripts": {

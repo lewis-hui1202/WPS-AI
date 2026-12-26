@@ -14,6 +14,71 @@
   function PROXY_BASE() { return global.WpsAiRuntime?.proxyBase?.() || "http://127.0.0.1:3890"; }
   const REGISTER_INTERVAL_MS = 30 * 1000;  // 30s 重新注册一次（兼 keep-alive）
 
+  // 多面板标识：同一台机器可能同时开着 Word / Excel / PPT / PDF 多个文小舟面板，
+  // 每份页面各跑一份 bridge。带上实例 ID + 宿主，proxy 才能把 et_* 只投给表格面板、
+  // 把通配工具投给最近活跃的面板，避免调用随机落到别的宿主。
+  const INSTANCE_ID = (() => {
+    try {
+      if (global.crypto?.randomUUID) return `inst-${global.crypto.randomUUID()}`;
+      if (global.crypto?.getRandomValues) {
+        const rnd = Array.from(global.crypto.getRandomValues(new Uint8Array(8))).map((b) => b.toString(16).padStart(2, "0")).join("");
+        return `inst-${Date.now().toString(36)}-${rnd}`;
+      }
+    } catch (e) { /* ignore */ }
+    return `inst-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  })();
+  let _host = "";
+  let _hostPromise = null;
+  let _lastActiveAt = Date.now();
+  let _lastRegisterAt = 0;
+  let _activityTimer = null;
+  let _activityBound = false;
+
+  async function resolveHost() {
+    try {
+      const info = await global.WpsAiDocument?.getHostInfo?.();
+      if (info?.host && info.host !== "unknown") {
+        _host = info.host;
+        return _host;
+      }
+    } catch (e) { /* ignore */ }
+    try {
+      const h = global.WpsAiSnapshot?.detectHost?.();
+      if (h && h !== "unknown") _host = h;
+    } catch (e) { /* ignore */ }
+    return _host || "unknown";
+  }
+  function ensureHost() {
+    if (_host) return Promise.resolve(_host);
+    if (!_hostPromise) {
+      _hostPromise = resolveHost().finally(() => { _hostPromise = null; });
+    }
+    return _hostPromise;
+  }
+  // 用户在本面板有交互（聚焦/点击/按键/切回可见）→ 刷新活跃时间并尽快通知 proxy
+  function markActive() {
+    _lastActiveAt = Date.now();
+    if (!_enabled || _activityTimer) return;
+    _activityTimer = setTimeout(() => {
+      _activityTimer = null;
+      if (_enabled) registerOnce();
+    }, 800);
+  }
+  function bindActivityListeners() {
+    if (_activityBound || typeof global.addEventListener !== "function") return;
+    _activityBound = true;
+    try {
+      global.addEventListener("focus", markActive);
+      global.addEventListener("pointerdown", markActive, { passive: true, capture: true });
+      global.addEventListener("keydown", markActive, { passive: true, capture: true });
+    } catch (e) { /* ignore */ }
+    try {
+      global.document?.addEventListener?.("visibilitychange", () => {
+        if (global.document.visibilityState !== "hidden") markActive();
+      });
+    } catch (e) { /* ignore */ }
+  }
+
   // MCP 共享 token：给 proxy 侧一层"本机进程也不是谁都能调"的口令。
   // plugin 侧生成一次持久保存 → 用户复制到 MCP 客户端 config 的 env.WPS_MCP_TOKEN。
   // proxy 收到 register/poll/result 都校验 Authorization: Bearer <token>。
@@ -49,7 +114,9 @@
     connected: false,
     lastRegisteredAt: 0,
     lastError: null,
-    toolCount: 0
+    toolCount: 0,
+    host: "",
+    instance: INSTANCE_ID
   };
   const _listeners = new Set();
 
@@ -128,14 +195,17 @@
   async function registerOnce() {
     const tools = collectAllTools();
     try {
+      const host = await ensureHost();
+      _status.host = host;
       const resp = await fetch(`${PROXY_BASE()}/mcp/register`, {
         method: "POST",
         headers: mcpAuthHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ tools })
+        body: JSON.stringify({ tools, instance: INSTANCE_ID, host, activeAt: _lastActiveAt })
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       _status.connected = true;
       _status.lastRegisteredAt = Date.now();
+      _lastRegisterAt = _status.lastRegisteredAt;
       _status.toolCount = tools.length;
       _status.lastError = null;
       emit();
@@ -150,7 +220,10 @@
 
   async function pollOnce(signal) {
     try {
-      const resp = await fetch(`${PROXY_BASE()}/mcp/poll`, { signal, headers: mcpAuthHeaders() });
+      const host = await ensureHost();
+      _status.host = host;
+      const qs = `instance=${encodeURIComponent(INSTANCE_ID)}&host=${encodeURIComponent(host)}&activeAt=${encodeURIComponent(_lastActiveAt)}`;
+      const resp = await fetch(`${PROXY_BASE()}/mcp/poll?${qs}`, { signal, headers: mcpAuthHeaders() });
       if (!resp.ok) {
         _status.connected = false;
         _status.lastError = `poll HTTP ${resp.status}`;
@@ -163,6 +236,8 @@
       _status.connected = true;
       _status.lastError = null;
       emit();
+      // proxy 刚重启时工具清单会丢：重连后若距上次注册已超过一个周期，立即补注册
+      if (Date.now() - _lastRegisterAt > REGISTER_INTERVAL_MS) registerOnce();
       const json = await resp.json();
       const call = json?.call;
       if (!call) return; // 25s 空 poll，回头再 poll
@@ -184,6 +259,16 @@
     try {
       const reg = global.WpsAiToolRegistry;
       if (!reg?.execute) throw new Error("WpsAiToolRegistry 未加载");
+      // 兜底防误派：旧版 proxy 仍按 FIFO 投递，若工具只适用于别的宿主，宁可直接报错，
+      // 也不要落到错误面板里拿到“未检测到活动工作簿”之类的误导结果。
+      const host = await ensureHost();
+      const def = reg.getDefinition?.(name);
+      if (def && host && host !== "unknown") {
+        const hosts = Array.isArray(def.hosts) ? def.hosts : (def.hosts ? [def.hosts] : ["*"]);
+        if (!hosts.includes("*") && !hosts.includes(host)) {
+          throw new Error(`工具 ${name} 仅适用于 ${hosts.join("/")} 宿主，但调用被路由到了 ${host} 面板（代理版本可能较旧），已拒绝执行以避免误操作。`);
+        }
+      }
       const r = await reg.execute(name, args || {});
       resultBody = { callId, ok: !!r?.ok, value: r?.value, error: r?.error || null };
     } catch (e) {
@@ -240,7 +325,9 @@
     if (_enabled) return;
     _enabled = true;
     _status.enabled = true;
+    _lastActiveAt = Date.now();
     emit();
+    bindActivityListeners();
     // 立即注册一次 + 进入轮询；周期性 keep-alive
     registerOnce();
     if (_registerTimer) clearInterval(_registerTimer);
@@ -255,6 +342,7 @@
     _status.connected = false;
     emit();
     if (_registerTimer) { clearInterval(_registerTimer); _registerTimer = null; }
+    if (_activityTimer) { clearTimeout(_activityTimer); _activityTimer = null; }
     if (_pollAbort) {
       try { _pollAbort.abort(); } catch (e) {}
       _pollAbort = null;

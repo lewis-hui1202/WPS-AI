@@ -15,7 +15,7 @@ function sliceFn(startMarker, endMarker) {
   return appSrc.slice(s, e).replace(/\s+$/, "");
 }
 const friendlyMultimodalError = vm.runInThisContext(
-  "(" + sliceFn("function friendlyMultimodalError", "// 思考强度：off") + ")"
+  "(" + sliceFn("function friendlyMultimodalError", "// 限流／额度的识别和文案都在 api-error.js") + ")"
 );
 
 test("翻译用户实际遇到的报错串", () => {

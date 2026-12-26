@@ -15,21 +15,23 @@ test("Codex OAuth card offers fetched models while signed in", () => {
   assert.match(body.innerHTML, /gpt-new/);
 });
 
-test("successful Codex test clears and persists an unavailable default while preserving a valid default", async () => {
+test("fetching Codex models clears and persists an unavailable default while preserving a valid default", async () => {
   const saves = [];
   const ctx = {
     setActiveChatModel: () => {}, setBusy: () => {}, showMessage: () => {},
     listChatModelsAutoProxy: async () => ({ models: ["gpt-new", "gpt-other"] }),
     modelsByProvider: {}, persistModelsCache: () => {}, persistSettings: () => saves.push(entry.defaultModel),
-    populateModelSelector: () => {}, recordProviderHealth: () => {}, renderChatProvidersList: () => {}, renderProviderState: () => {}, Date
+    populateModelSelector: () => {}, recordProviderHealth: () => {}, renderChatProvidersList: () => {}, renderProviderState: () => {}, Date,
+    i18nT: (text) => text,
+    els: { chatProvidersList: { querySelectorAll: () => [] } }
   };
   const entry = { id: "codex", type: "codex", enabled: true, defaultModel: "gpt-old" };
-  vm.runInNewContext(section("  function clearUnavailableCodexDefault(", "  function setModelOptions(") + section("  async function testSpecificProvider(", "  // 老的 testChatConnection"), ctx);
-  await ctx.testSpecificProvider(entry);
+  vm.runInNewContext(section("  function clearUnavailableCodexDefault(", "  function setModelOptions(") + section("  async function fetchSpecificProviderModels(", "  async function testSpecificProvider("), ctx);
+  await ctx.fetchSpecificProviderModels(entry);
   assert.equal(entry.defaultModel, "");
   assert.ok(saves.includes(""));
   entry.defaultModel = "gpt-new";
-  await ctx.testSpecificProvider(entry);
+  await ctx.fetchSpecificProviderModels(entry);
   assert.equal(entry.defaultModel, "gpt-new");
 });
 

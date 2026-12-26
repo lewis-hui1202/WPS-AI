@@ -4,7 +4,7 @@
   // 素材内容打标：生成图用 prompt 走文本 chat；本地/网络图走视觉模型。best-effort，失败返回 []。
   // 解析逻辑 parseTagsReply 为纯函数、可单测；网络调用可注入 opts.chat 以便测试。
 
-  const SYSTEM_PROMPT = "你是图像内容打标助手。只输出 3-6 个简洁的中文内容标签，用逗号分隔，不要任何解释、前缀或标点以外的内容。";
+  const SYSTEM_PROMPT = "你是图像内容打标助手。只输出 3-6 个简洁的中文内容标签，用逗号分隔；不要解释、不要加前缀或编号，不要输出标签以外的其他文字。";
 
   function normalizeTags(input) {
     const M = global.WpsAiMaterialLibrary;

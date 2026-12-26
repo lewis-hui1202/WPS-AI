@@ -12,7 +12,14 @@
     try { if (app.ActivePDFDocument) return "pdf"; } catch (e) {}
     try { if (app.ActiveWorkbook) return "et"; } catch (e) {}
     try { if (app.ActivePresentation) return "wpp"; } catch (e) {}
-    try { if (app.ActiveDocument) return "wps"; } catch (e) {}
+    try {
+      const ad = app.ActiveDocument;
+      if (ad) {
+        const docName = String(ad.FullName || ad.Name || "").trim();
+        if (/\.pdf$/i.test(docName)) return "pdf";
+        return "wps";
+      }
+    } catch (e) {}
 
     // 没有打开文档时按集合判断
     try { if (app.Workbooks) return "et"; } catch (e) {}

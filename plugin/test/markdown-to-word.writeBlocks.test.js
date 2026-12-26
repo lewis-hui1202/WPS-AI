@@ -140,6 +140,16 @@ test("ordered list uses number default", () => {
   assert.strictEqual(trace.filter((e) => e[0] === "number").length, 1);
 });
 
+test("list applies Word built-in ListBullet/ListNumber style ids (-49/-50)", () => {
+  const mod = loadModule();
+  const bullet = makeFakeSelection();
+  mod.writeBlocks(bullet.sel, [{ type: "list", ordered: false, items: ["甲"] }]);
+  assert.ok(bullet.trace.some((e) => e[0] === "style" && e[1] === -49));
+  const numbered = makeFakeSelection();
+  mod.writeBlocks(numbered.sel, [{ type: "list", ordered: true, items: ["一"] }]);
+  assert.ok(numbered.trace.some((e) => e[0] === "style" && e[1] === -50));
+});
+
 test("table fills cells and adds a native table", () => {
   const mod = loadModule();
   const { sel, trace } = makeFakeSelection();

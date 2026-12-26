@@ -1,0 +1,1529 @@
+/* ==========================================================================
+   改动记录 / 生图 / 素材库 / Word 弹窗 · BoardUI 统一精修（modals-boardui.css）
+   --------------------------------------------------------------------------
+   承接 chat-boardui.css + boardui-theme.css 的 --bui-* token，把文小舟 AI 助手
+   页面的设计水准完整同步到以下界面（纯 CSS 覆写，不改 DOM/id/JS 行为）：
+     1. 改动记录（#historyView）& 详情弹窗（#historyDetailModal）
+     2. 生图任务（#imageView）
+     3. 素材库（#materialLibraryModal）、预览（#materialPreviewModal）、抠图（#materialCutoutChoiceModal）
+     4. Word 全部独立弹窗：
+        - 选区/全文改写与翻译/总结/脑图预览（#selectionPreviewModal）
+        - AI 排版预览（#formatPreviewModal）及示例/编辑器二级弹窗
+        - 合规检查（#complianceModal）
+        - 快捷输入（#quickPromptModal）
+        - 供应商选单（#presetPickerModal）
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   A. 统一弹窗蒙层 / 卡片 / 头部 / 底部 / 关闭按钮 / 表单控件
+   -------------------------------------------------------------------------- */
+
+:is(
+  #historyDetailModal,
+  #materialLibraryModal,
+  #materialPreviewModal,
+  #materialCutoutChoiceModal,
+  #formatPreviewModal,
+  #formatTemplateSampleModal,
+  #formatTemplateEditorModal,
+  #selectionPreviewModal,
+  #complianceModal,
+  #quickPromptModal,
+  #presetPickerModal,
+  #stylePresetModal,
+  #htmlPreviewModal,
+  #unifyModal,
+  #outlineModal,
+  #parallelTranslateModal,
+  #devLogViewerModal
+).modal-overlay {
+  background: rgba(15, 23, 42, 0.28);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  padding: 18px;
+}
+
+:is(
+  #historyDetailModal,
+  #materialLibraryModal,
+  #materialPreviewModal,
+  #materialCutoutChoiceModal,
+  #formatPreviewModal,
+  #formatTemplateSampleModal,
+  #formatTemplateEditorModal,
+  #selectionPreviewModal,
+  #complianceModal,
+  #quickPromptModal,
+  #presetPickerModal,
+  #stylePresetModal,
+  #htmlPreviewModal,
+  #unifyModal,
+  #outlineModal,
+  #parallelTranslateModal,
+  #devLogViewerModal
+) .modal-card {
+  background: var(--bui-white);
+  border: 1px solid var(--bui-neutral-200);
+  border-radius: 18px;
+  box-shadow: 0 20px 50px -12px rgba(15, 23, 42, 0.16), 0 4px 12px -2px rgba(15, 23, 42, 0.06);
+  overflow: hidden;
+  color: var(--bui-neutral-900);
+}
+
+:is(
+  #historyDetailModal,
+  #materialLibraryModal,
+  #materialPreviewModal,
+  #materialCutoutChoiceModal,
+  #formatPreviewModal,
+  #formatTemplateSampleModal,
+  #formatTemplateEditorModal,
+  #selectionPreviewModal,
+  #complianceModal,
+  #quickPromptModal,
+  #presetPickerModal,
+  #stylePresetModal,
+  #htmlPreviewModal,
+  #unifyModal,
+  #outlineModal,
+  #parallelTranslateModal,
+  #devLogViewerModal
+) .modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  background: var(--bui-white);
+  border-bottom: 1px solid var(--bui-neutral-200);
+}
+
+:is(
+  #historyDetailModal,
+  #materialLibraryModal,
+  #materialPreviewModal,
+  #materialCutoutChoiceModal,
+  #formatPreviewModal,
+  #formatTemplateSampleModal,
+  #formatTemplateEditorModal,
+  #selectionPreviewModal,
+  #complianceModal,
+  #quickPromptModal,
+  #presetPickerModal,
+  #stylePresetModal,
+  #htmlPreviewModal,
+  #unifyModal,
+  #outlineModal,
+  #parallelTranslateModal,
+  #devLogViewerModal
+) .modal-header h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--bui-neutral-950);
+  line-height: 1.3;
+}
+
+:is(
+  #historyDetailModal,
+  #materialLibraryModal,
+  #materialPreviewModal,
+  #materialCutoutChoiceModal,
+  #formatPreviewModal,
+  #formatTemplateSampleModal,
+  #formatTemplateEditorModal,
+  #selectionPreviewModal,
+  #complianceModal,
+  #quickPromptModal,
+  #presetPickerModal,
+  #stylePresetModal,
+  #htmlPreviewModal,
+  #unifyModal,
+  #outlineModal,
+  #parallelTranslateModal,
+  #devLogViewerModal
+) .modal-subtitle {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--bui-neutral-500);
+  line-height: 1.45;
+}
+
+:is(
+  #historyDetailModal,
+  #materialLibraryModal,
+  #materialPreviewModal,
+  #materialCutoutChoiceModal,
+  #formatPreviewModal,
+  #formatTemplateSampleModal,
+  #formatTemplateEditorModal,
+  #selectionPreviewModal,
+  #complianceModal,
+  #quickPromptModal,
+  #presetPickerModal,
+  #stylePresetModal,
+  #htmlPreviewModal,
+  #unifyModal,
+  #outlineModal,
+  #parallelTranslateModal,
+  #devLogViewerModal
+) .modal-close {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--bui-neutral-500);
+  font-size: 18px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+:is(
+  #historyDetailModal,
+  #materialLibraryModal,
+  #materialPreviewModal,
+  #materialCutoutChoiceModal,
+  #formatPreviewModal,
+  #formatTemplateSampleModal,
+  #formatTemplateEditorModal,
+  #selectionPreviewModal,
+  #complianceModal,
+  #quickPromptModal,
+  #presetPickerModal,
+  #stylePresetModal,
+  #htmlPreviewModal,
+  #unifyModal,
+  #outlineModal,
+  #parallelTranslateModal,
+  #devLogViewerModal
+) .modal-close:hover {
+  background: var(--bui-neutral-100);
+  color: var(--bui-neutral-900);
+}
+
+:is(
+  #historyDetailModal,
+  #materialLibraryModal,
+  #materialPreviewModal,
+  #materialCutoutChoiceModal,
+  #formatPreviewModal,
+  #formatTemplateSampleModal,
+  #formatTemplateEditorModal,
+  #selectionPreviewModal,
+  #complianceModal,
+  #quickPromptModal,
+  #presetPickerModal,
+  #stylePresetModal,
+  #htmlPreviewModal,
+  #unifyModal,
+  #outlineModal,
+  #parallelTranslateModal,
+  #devLogViewerModal
+) .modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 20px;
+  background: var(--bui-neutral-50);
+  border-top: 1px solid var(--bui-neutral-200);
+}
+
+/* 弹窗内统一按钮质感（对齐 AI 助手主渐变蓝与中性白/灰按钮） */
+:is(
+  #historyDetailModal,
+  #materialLibraryModal,
+  #materialPreviewModal,
+  #materialCutoutChoiceModal,
+  #formatPreviewModal,
+  #formatTemplateSampleModal,
+  #formatTemplateEditorModal,
+  #selectionPreviewModal,
+  #complianceModal,
+  #quickPromptModal,
+  #presetPickerModal,
+  #stylePresetModal,
+  #htmlPreviewModal,
+  #unifyModal,
+  #outlineModal,
+  #parallelTranslateModal,
+  #devLogViewerModal
+) :is(.primary-btn, .ghost-btn, .secondary-btn) {
+  border-radius: 10px;
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease, transform 0.1s ease;
+}
+
+:is(
+  #historyDetailModal,
+  #materialLibraryModal,
+  #materialPreviewModal,
+  #materialCutoutChoiceModal,
+  #formatPreviewModal,
+  #formatTemplateSampleModal,
+  #formatTemplateEditorModal,
+  #selectionPreviewModal,
+  #complianceModal,
+  #quickPromptModal,
+  #presetPickerModal,
+  #stylePresetModal,
+  #htmlPreviewModal,
+  #unifyModal,
+  #outlineModal,
+  #parallelTranslateModal,
+  #devLogViewerModal
+) .primary-btn {
+  background: var(--bui-gradient-primary);
+  border-color: var(--bui-accent-600);
+  color: #ffffff;
+  box-shadow: 0 1px 2px rgba(21, 93, 252, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+:is(
+  #historyDetailModal,
+  #materialLibraryModal,
+  #materialPreviewModal,
+  #materialCutoutChoiceModal,
+  #formatPreviewModal,
+  #formatTemplateSampleModal,
+  #formatTemplateEditorModal,
+  #selectionPreviewModal,
+  #complianceModal,
+  #quickPromptModal,
+  #presetPickerModal,
+  #stylePresetModal,
+  #htmlPreviewModal,
+  #unifyModal,
+  #outlineModal,
+  #parallelTranslateModal,
+  #devLogViewerModal
+) .primary-btn:hover:not(:disabled) {
+  background: var(--bui-gradient-primary-hover);
+  box-shadow: 0 3px 8px rgba(21, 93, 252, 0.28);
+}
+
+:is(
+  #historyDetailModal,
+  #materialLibraryModal,
+  #materialPreviewModal,
+  #materialCutoutChoiceModal,
+  #formatPreviewModal,
+  #formatTemplateSampleModal,
+  #formatTemplateEditorModal,
+  #selectionPreviewModal,
+  #complianceModal,
+  #quickPromptModal,
+  #presetPickerModal,
+  #stylePresetModal,
+  #htmlPreviewModal,
+  #unifyModal,
+  #outlineModal,
+  #parallelTranslateModal,
+  #devLogViewerModal
+) .ghost-btn {
+  background: var(--bui-white);
+  border: 1px solid var(--bui-neutral-200);
+  color: var(--bui-neutral-700);
+  box-shadow: var(--bui-shadow-xs);
+}
+
+:is(
+  #historyDetailModal,
+  #materialLibraryModal,
+  #materialPreviewModal,
+  #materialCutoutChoiceModal,
+  #formatPreviewModal,
+  #formatTemplateSampleModal,
+  #formatTemplateEditorModal,
+  #selectionPreviewModal,
+  #complianceModal,
+  #quickPromptModal,
+  #presetPickerModal,
+  #stylePresetModal,
+  #htmlPreviewModal,
+  #unifyModal,
+  #outlineModal,
+  #parallelTranslateModal,
+  #devLogViewerModal
+) .ghost-btn:hover:not(:disabled) {
+  background: var(--bui-neutral-50);
+  border-color: var(--bui-neutral-300);
+  color: var(--bui-neutral-950);
+}
+
+:is(
+  #historyDetailModal,
+  #materialLibraryModal,
+  #materialPreviewModal,
+  #materialCutoutChoiceModal,
+  #formatPreviewModal,
+  #formatTemplateSampleModal,
+  #formatTemplateEditorModal,
+  #selectionPreviewModal,
+  #complianceModal,
+  #quickPromptModal,
+  #presetPickerModal,
+  #stylePresetModal,
+  #htmlPreviewModal,
+  #unifyModal,
+  #outlineModal,
+  #parallelTranslateModal,
+  #devLogViewerModal
+) .ghost-btn.danger {
+  color: #d92d20;
+  border-color: rgba(217, 45, 32, 0.22);
+}
+
+:is(
+  #historyDetailModal,
+  #materialLibraryModal,
+  #materialPreviewModal,
+  #materialCutoutChoiceModal,
+  #formatPreviewModal,
+  #formatTemplateSampleModal,
+  #formatTemplateEditorModal,
+  #selectionPreviewModal,
+  #complianceModal,
+  #quickPromptModal,
+  #presetPickerModal,
+  #stylePresetModal,
+  #htmlPreviewModal,
+  #unifyModal,
+  #outlineModal,
+  #parallelTranslateModal,
+  #devLogViewerModal
+) .ghost-btn.danger:hover:not(:disabled) {
+  background: #fef3f2;
+  border-color: rgba(217, 45, 32, 0.4);
+  color: #b42318;
+}
+
+/* 弹窗内输入控件：统一圆角 + 柔蓝聚焦环 */
+:is(
+  #materialLibraryModal,
+  #materialPreviewModal,
+  #materialCutoutChoiceModal,
+  #formatPreviewModal,
+  #formatTemplateEditorModal,
+  #selectionPreviewModal,
+  #complianceModal,
+  #quickPromptModal,
+  #presetPickerModal,
+  #stylePresetModal,
+  #htmlPreviewModal,
+  #unifyModal,
+  #outlineModal,
+  #parallelTranslateModal,
+  #devLogViewerModal
+) :is(input[type="text"], input[type="search"], textarea, select) {
+  border-radius: 10px;
+  border: 1px solid var(--bui-neutral-200);
+  background: var(--bui-white);
+  color: var(--bui-neutral-900);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+:is(
+  #materialLibraryModal,
+  #materialPreviewModal,
+  #materialCutoutChoiceModal,
+  #formatPreviewModal,
+  #formatTemplateEditorModal,
+  #selectionPreviewModal,
+  #complianceModal,
+  #quickPromptModal,
+  #presetPickerModal,
+  #stylePresetModal,
+  #htmlPreviewModal,
+  #unifyModal,
+  #outlineModal,
+  #parallelTranslateModal,
+  #devLogViewerModal
+) :is(input[type="text"], input[type="search"], textarea, select):focus {
+  outline: none;
+  border-color: var(--bui-accent-500);
+  box-shadow: 0 0 0 3px rgba(43, 127, 255, 0.14);
+}
+
+/* 独立 ShowDialog 模式（?mode=formatpreview / selectionpreview / materials / quickprompt）：
+   让弹窗卡片无缝铺满独立窗口，去掉多余阴影与外框 */
+:is(.formatpreview-mode, .selectionpreview-mode, .materials-mode, .quickprompt-mode, .stylepreset-mode, .preview-mode) .modal-overlay {
+  padding: 0;
+  background: var(--bui-white);
+  backdrop-filter: none;
+}
+
+:is(.formatpreview-mode, .selectionpreview-mode, .materials-mode, .quickprompt-mode, .stylepreset-mode, .preview-mode) .modal-card {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  height: 100vh;
+  max-height: 100vh;
+}
+
+/* --------------------------------------------------------------------------
+   B. 改动记录（#historyView）& 详情弹窗（#historyDetailModal）
+   -------------------------------------------------------------------------- */
+
+#historyView.panel {
+  background: var(--bui-neutral-100);
+  border-radius: 20px;
+  margin: 0 10px 10px;
+  padding: 16px;
+  border: 1px solid var(--bui-neutral-200);
+  gap: 12px;
+}
+
+#historyView .panel-header h2 {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--bui-neutral-950);
+}
+
+#historyView .history-doc-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 11px;
+  border-radius: 10px;
+  background: var(--bui-white);
+  border: 1px solid var(--bui-neutral-200);
+  box-shadow: var(--bui-shadow-xs);
+  font-size: 12px;
+  color: var(--bui-neutral-700);
+}
+
+#historyView .history-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#historyView #historyCount {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--bui-white);
+  border: 1px solid var(--bui-neutral-200);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--bui-neutral-600);
+}
+
+#historyView .history-toolbar .ghost-btn {
+  border-radius: 10px;
+  padding: 5px 12px;
+  font-size: 12px;
+  background: var(--bui-white);
+  border: 1px solid var(--bui-neutral-200);
+  color: var(--bui-neutral-700);
+  box-shadow: var(--bui-shadow-xs);
+}
+
+#historyView .history-toolbar .ghost-btn:hover:not(:disabled) {
+  background: #fef3f2;
+  border-color: rgba(217, 45, 32, 0.35);
+  color: #b42318;
+}
+
+#historyView .history-empty {
+  padding: 32px 20px;
+  border-radius: 16px;
+  background: var(--bui-white);
+  border: 1px dashed var(--bui-neutral-300);
+  text-align: center;
+  color: var(--bui-neutral-500);
+  box-shadow: var(--bui-shadow-xs);
+}
+
+#historyView .history-turn {
+  background: var(--bui-white);
+  border: 1px solid var(--bui-neutral-200);
+  border-radius: 14px;
+  box-shadow: none;
+  overflow: hidden;
+  transition: border-color 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#historyView .history-turn:hover {
+  border-color: var(--bui-neutral-300);
+}
+
+#historyView .history-turn.expanded {
+  border-color: var(--bui-neutral-300);
+  box-shadow: 0 4px 16px -10px rgba(15, 23, 42, 0.16);
+}
+
+#historyView .history-turn-head {
+  padding: 12px 14px;
+  gap: 8px;
+  background: var(--bui-white);
+  border-bottom: 0;
+  transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#historyView .history-turn-head:hover {
+  background: var(--bui-neutral-50);
+}
+
+#historyView .history-turn.expanded .history-turn-head {
+  background: var(--bui-white);
+  border-bottom: 1px solid var(--bui-neutral-200);
+}
+
+#historyView .history-turn-prompt {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--bui-neutral-950);
+}
+
+#historyView .history-turn-time {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--bui-neutral-500);
+}
+
+#historyView .history-turn-count {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bui-neutral-100);
+  color: var(--bui-neutral-600);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+#historyView .history-turn.expanded .history-turn-count {
+  background: var(--bui-accent-50);
+  color: var(--bui-accent-700);
+}
+
+#historyView .history-turn-backup {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+#historyView .history-turn-backup.ok {
+  color: #027a48;
+}
+
+#historyView .history-restore-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+/* 展开的步骤列表：去嵌套描边卡片，改为轻灰抽屉 + 1px 细分割行 */
+#historyView .history-turn-entries {
+  padding: 2px 0;
+  gap: 0;
+  background: var(--bui-neutral-50);
+}
+
+#historyView .history-turn-entries .history-entry {
+  margin: 0;
+  padding: 10px 14px;
+  border: 0;
+  border-bottom: 1px solid var(--bui-neutral-200);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  cursor: pointer;
+  transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#historyView .history-turn-entries .history-entry:last-child {
+  border-bottom: 0;
+}
+
+#historyView .history-turn-entries .history-entry:hover,
+#historyView .history-turn-entries .history-entry:focus-visible {
+  background: rgba(255, 255, 255, 0.85);
+  outline: none;
+}
+
+#historyView .history-entry-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+#historyView .history-status {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  padding: 0;
+  border-radius: 999px;
+  background: #16a34a;
+}
+
+#historyView .history-status.ok {
+  padding: 0;
+  background: #16a34a;
+}
+
+#historyView .history-status.err {
+  padding: 0;
+  background: #dc2626;
+}
+
+#historyView .history-entry-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--bui-neutral-900);
+}
+
+#historyView .history-entry-time {
+  flex: none;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--bui-neutral-500);
+}
+
+#historyView .history-entry-more {
+  flex: none;
+  color: var(--bui-neutral-400);
+  font-size: 15px;
+  line-height: 1;
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#historyView .history-entry:hover .history-entry-more {
+  color: var(--bui-neutral-700);
+  transform: translateX(2px);
+}
+
+#historyView .history-entry-target {
+  margin: 4px 0 0 15px;
+  font-size: 12px;
+  color: var(--bui-neutral-500);
+}
+
+#historyView .history-entry-summary {
+  margin: 2px 0 0 15px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--bui-neutral-600);
+}
+
+#historyView .history-entry.is-error .history-entry-summary {
+  color: #b42318;
+}
+
+/* 改动详情弹窗（#historyDetailModal）：清晰层级 + 对比栏 + 去重框 */
+#historyDetailModal .modal-card-wide {
+  max-width: 720px;
+}
+
+#historyDetailModal .modal-body {
+  padding: 0;
+  background: var(--bui-white);
+  max-height: 74vh;
+  overflow-y: auto;
+}
+
+#historyDetailModal .hd-section {
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--bui-neutral-200);
+}
+
+#historyDetailModal .hd-section-last {
+  border-bottom: 0;
+}
+
+#historyDetailModal .hd-status-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 12px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+#historyDetailModal .hd-status-line.ok {
+  color: #027a48;
+}
+
+#historyDetailModal .hd-status-line.err {
+  color: #b42318;
+}
+
+#historyDetailModal .hd-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+#historyDetailModal .hd-meta-sep {
+  color: var(--bui-neutral-300);
+  font-weight: 400;
+}
+
+#historyDetailModal .hd-time {
+  color: var(--bui-neutral-500);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+#historyDetailModal .hd-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 20px;
+  margin: 0;
+}
+
+#historyDetailModal .hd-meta-item {
+  min-width: 0;
+}
+
+#historyDetailModal .hd-meta-full {
+  grid-column: 1 / -1;
+}
+
+#historyDetailModal .hd-meta-item dt {
+  margin: 0 0 2px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--bui-neutral-500);
+}
+
+#historyDetailModal .hd-meta-item dd {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--bui-neutral-900);
+  word-break: break-word;
+}
+
+#historyDetailModal .hd-meta-item dd code {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--bui-neutral-100);
+  color: var(--bui-neutral-700);
+  font-size: 12px;
+}
+
+#historyDetailModal .hd-section-title {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--bui-neutral-900);
+}
+
+#historyDetailModal .hd-section-title-err {
+  color: #b42318;
+}
+
+#historyDetailModal .history-diff {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 0;
+}
+
+#historyDetailModal .history-diff-col {
+  min-width: 0;
+  border: 1px solid var(--bui-neutral-200);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bui-white);
+}
+
+#historyDetailModal .hd-diff-head {
+  padding: 7px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  border-bottom: 1px solid var(--bui-neutral-200);
+}
+
+#historyDetailModal .history-diff-col.is-before .hd-diff-head {
+  background: rgba(217, 119, 6, 0.08);
+  color: #92400e;
+}
+
+#historyDetailModal .history-diff-col.is-after .hd-diff-head {
+  background: rgba(22, 163, 74, 0.08);
+  color: #166534;
+}
+
+#historyDetailModal .history-diff-col pre,
+#historyDetailModal .modal-body .detail-pre {
+  margin: 0;
+  padding: 12px;
+  border: 0;
+  border-radius: 0;
+  background: var(--bui-white);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--bui-neutral-800);
+  max-height: 260px;
+  overflow: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+#historyDetailModal .hd-section-last .detail-pre {
+  border-radius: 10px;
+  background: var(--bui-neutral-50);
+  border: 1px solid var(--bui-neutral-200);
+}
+
+#historyDetailModal .detail-pre.error {
+  border-radius: 10px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b42318;
+}
+
+@media (max-width: 560px) {
+  #historyDetailModal .hd-meta-grid,
+  #historyDetailModal .history-diff {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #historyView *,
+  #historyDetailModal * {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   C. 生图任务页（#imageView）
+   -------------------------------------------------------------------------- */
+
+#imageView.panel {
+  background: var(--bui-neutral-100);
+  border-radius: 20px;
+  margin: 0 10px 10px;
+  padding: 16px;
+  border: 1px solid var(--bui-neutral-200);
+}
+
+#imageView .image-gen-panel {
+  background: var(--bui-white);
+  border: 1px solid var(--bui-neutral-200);
+  border-radius: 16px;
+  padding: 14px 16px;
+  box-shadow: var(--bui-shadow-sm);
+}
+
+#imageView .image-gen-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--bui-accent-50);
+  color: var(--bui-accent-600);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#imageView .image-gen-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--bui-neutral-200);
+  overflow: hidden;
+  margin-top: 10px;
+}
+
+#imageView .image-gen-bar-inner {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--bui-gradient-primary);
+}
+
+#imageView .image-task-empty {
+  padding: 36px 20px;
+  border-radius: 16px;
+  background: var(--bui-white);
+  border: 1px dashed var(--bui-neutral-300);
+  text-align: center;
+  color: var(--bui-neutral-500);
+  font-size: 13px;
+  box-shadow: var(--bui-shadow-xs);
+}
+
+/* --------------------------------------------------------------------------
+   D. 素材库（#materialLibraryModal）& 预览（#materialPreviewModal）& 抠图弹窗
+   -------------------------------------------------------------------------- */
+
+#materialLibraryModal .material-library-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  margin-right: 6px;
+}
+
+#materialLibraryModal .material-library-body {
+  padding: 0;
+  background: var(--bui-neutral-50);
+}
+
+#materialLibraryModal .material-group-panel {
+  background: var(--bui-neutral-50);
+  border-right: 1px solid var(--bui-neutral-200);
+  padding: 14px 12px;
+}
+
+#materialLibraryModal .material-group-title {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--bui-neutral-400);
+  padding: 0 8px 8px;
+}
+
+#materialLibraryModal .material-group-item {
+  border-radius: 9px;
+  padding: 7px 10px;
+  font-size: 12.5px;
+  color: var(--bui-neutral-700);
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+#materialLibraryModal .material-group-item:hover {
+  background: var(--bui-neutral-200);
+  color: var(--bui-neutral-950);
+}
+
+#materialLibraryModal .material-group-item.active {
+  background: var(--bui-accent-50);
+  color: var(--bui-accent-600);
+  font-weight: 600;
+}
+
+#materialLibraryModal .material-library-main {
+  padding: 14px 16px 16px;
+  background: var(--bui-neutral-100);
+}
+
+#materialLibraryModal .material-library-filterbar,
+#materialLibraryModal .material-library-toolbar {
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--bui-white);
+  border: 1px solid var(--bui-neutral-200);
+  box-shadow: var(--bui-shadow-xs);
+  margin-bottom: 10px;
+}
+
+#materialLibraryModal .material-search-wrap {
+  position: relative;
+}
+
+#materialLibraryModal .material-search-input {
+  border-radius: 999px;
+  background: var(--bui-neutral-50);
+}
+
+#materialLibraryModal .material-library-card-item,
+#materialLibraryModal .material-item,
+#materialLibraryModal .material-card {
+  border-radius: 14px;
+  border: 1px solid var(--bui-neutral-200);
+  background: var(--bui-white);
+  box-shadow: var(--bui-shadow-card);
+  overflow: hidden;
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+#materialLibraryModal :is(.material-library-card-item, .material-item, .material-card):hover {
+  transform: translateY(-1px);
+  border-color: var(--bui-neutral-300);
+  box-shadow: var(--bui-shadow-md);
+}
+
+#materialLibraryModal :is(.material-library-card-item, .material-item, .material-card).selected {
+  border-color: var(--bui-accent-500);
+  box-shadow: 0 0 0 3px rgba(43, 127, 255, 0.16);
+}
+
+#materialLibraryModal .material-library-empty {
+  padding: 40px 20px;
+  border-radius: 16px;
+  background: var(--bui-white);
+  border: 1px dashed var(--bui-neutral-300);
+  color: var(--bui-neutral-500);
+  text-align: center;
+}
+
+#materialPreviewModal .material-preview-stage {
+  border-radius: 14px;
+  border: 1px solid var(--bui-neutral-200);
+  background-color: var(--bui-neutral-50);
+  background-image:
+    linear-gradient(45deg, rgba(0, 0, 0, 0.035) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(0, 0, 0, 0.035) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(0, 0, 0, 0.035) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(0, 0, 0, 0.035) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+#materialPreviewModal .material-preview-info,
+#materialPreviewModal .material-brush-bar {
+  border-radius: 12px;
+  border: 1px solid var(--bui-neutral-200);
+  background: var(--bui-neutral-50);
+  padding: 12px 14px;
+}
+
+#materialCutoutChoiceModal .material-cutout-choice-body {
+  padding: 16px 20px;
+}
+
+/* --------------------------------------------------------------------------
+   E. Word 全部独立弹窗：
+      AI 排版预览 / 选区改写对比 / 合规检查 / 快捷输入 / 供应商选单
+   -------------------------------------------------------------------------- */
+
+#formatPreviewModal .format-preview-body,
+#selectionPreviewModal .selection-preview-body {
+  background: var(--bui-neutral-100);
+  padding: 0;
+}
+
+#formatPreviewModal .format-preview-side,
+#selectionPreviewModal .selection-preview-side {
+  background: var(--bui-neutral-50);
+  border-right: 1px solid var(--bui-neutral-200);
+  padding: 16px;
+}
+
+#formatPreviewModal .format-preview-label,
+#selectionPreviewModal .selection-preview-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--bui-neutral-700);
+}
+
+#formatPreviewModal .format-preview-main,
+#selectionPreviewModal .selection-preview-main {
+  background: var(--bui-neutral-100);
+  padding: 16px;
+}
+
+#formatPreviewModal .format-preview-content {
+  background: var(--bui-white);
+  border: 1px solid var(--bui-neutral-200);
+  border-radius: 14px;
+  box-shadow: var(--bui-shadow-sm);
+  padding: 20px 24px;
+}
+
+#formatPreviewModal .format-preview-impact {
+  max-width: 720px;
+  margin: 0 auto 12px;
+  padding: 12px 16px;
+  background: var(--bui-white);
+  border: 1px solid var(--bui-neutral-200);
+  border-left: 1px solid var(--bui-neutral-200);
+  border-radius: 14px;
+  box-shadow: var(--bui-shadow-xs);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  color: var(--bui-neutral-700);
+}
+
+#formatPreviewModal .format-preview-impact.hidden {
+  display: none !important;
+}
+
+#formatPreviewModal .format-preview-impact-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--bui-neutral-900);
+  letter-spacing: -0.01em;
+}
+
+#formatPreviewModal .format-preview-impact-title .impact-icon {
+  color: var(--bui-accent-600);
+}
+
+#formatPreviewModal .format-preview-impact-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+#formatPreviewModal .impact-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--bui-neutral-200);
+  background: var(--bui-neutral-50);
+  color: var(--bui-neutral-700);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+#formatPreviewModal .impact-chip b {
+  font-weight: 600;
+  color: var(--bui-neutral-950);
+}
+
+#formatPreviewModal .impact-chip-change {
+  border-color: var(--bui-accent-100);
+  background: var(--bui-accent-50);
+  color: var(--bui-accent-700);
+}
+
+#formatPreviewModal .impact-chip-change b {
+  color: var(--bui-accent-700);
+}
+
+#formatPreviewModal .impact-chip-keep {
+  border-color: var(--bui-neutral-200);
+  background: var(--bui-neutral-100);
+  color: var(--bui-neutral-700);
+}
+
+#formatPreviewModal .impact-chip-eta {
+  border-color: var(--bui-neutral-200);
+  background: var(--bui-white);
+  color: var(--bui-neutral-600);
+}
+
+#formatPreviewModal .impact-icon {
+  width: 13px;
+  height: 13px;
+  opacity: 0.9;
+}
+
+#formatPreviewModal .format-preview-preset-chip {
+  border-radius: 999px;
+  font-size: 11.5px;
+  padding: 0 10px;
+  height: 26px;
+  border: 1px solid var(--bui-neutral-200);
+  background: var(--bui-white);
+  color: var(--bui-neutral-700);
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+#formatPreviewModal .format-preview-preset-chip:hover {
+  background: var(--bui-accent-50);
+  border-color: var(--bui-accent-100);
+  color: var(--bui-accent-700);
+}
+
+#formatPreviewModal .format-preview-scope-options {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--bui-neutral-200);
+  gap: 2px;
+}
+
+#formatPreviewModal .format-preview-scope-option {
+  border-radius: 8px;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--bui-neutral-700);
+}
+
+#formatPreviewModal .format-preview-scope-option:has(input:checked),
+#formatPreviewModal .format-preview-scope-option.checked {
+  background: var(--bui-white);
+  color: var(--bui-accent-600);
+  font-weight: 500;
+  box-shadow: var(--bui-shadow-xs);
+}
+
+#formatPreviewModal .format-template-sample {
+  border-radius: 12px;
+  border: 1px solid var(--bui-neutral-200);
+  background: var(--bui-white);
+  box-shadow: var(--bui-shadow-xs);
+}
+
+#selectionPreviewModal .selection-preview-panel {
+  background: var(--bui-white);
+  border: 1px solid var(--bui-neutral-200);
+  border-radius: 14px;
+  box-shadow: var(--bui-shadow-card);
+  overflow: hidden;
+}
+
+#selectionPreviewModal .selection-preview-panel-title {
+  padding: 9px 14px;
+  background: var(--bui-neutral-50);
+  border-bottom: 1px solid var(--bui-neutral-200);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--bui-neutral-600);
+}
+
+#selectionPreviewModal .selection-preview-panel.result {
+  border-color: var(--bui-accent-200);
+}
+
+#selectionPreviewModal .selection-preview-panel.result .selection-preview-panel-title {
+  background: var(--bui-accent-50);
+  color: var(--bui-accent-700);
+  border-bottom-color: var(--bui-accent-100);
+}
+
+#selectionPreviewModal .selection-preview-diff {
+  background: var(--bui-white);
+  border: 1px solid var(--bui-neutral-200);
+  border-radius: 14px;
+  padding: 16px;
+  box-shadow: var(--bui-shadow-card);
+}
+
+#formatPreviewModal .format-preview-loading,
+#selectionPreviewModal .selection-preview-loading {
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid var(--bui-neutral-200);
+  box-shadow: var(--bui-shadow-sm);
+}
+
+#formatTemplateSampleModal .format-template-sample-modal-body {
+  background: var(--bui-neutral-100);
+  padding: 20px;
+}
+
+#formatTemplateSampleModal .format-template-sample-page {
+  background: var(--bui-white);
+  border: 1px solid var(--bui-neutral-200);
+  border-radius: 14px;
+  box-shadow: var(--bui-shadow-md);
+}
+
+#formatTemplateEditorModal .modal-body,
+#complianceModal .modal-body,
+#quickPromptModal .modal-body {
+  padding: 18px 20px;
+  background: var(--bui-white);
+}
+
+#complianceModal textarea,
+#quickPromptModal textarea {
+  padding: 10px 12px;
+  line-height: 1.55;
+  font-size: 13px;
+}
+
+#presetPickerModal .provider-picker-intro {
+  padding: 14px 20px 10px;
+  background: var(--bui-neutral-50);
+  border-bottom: 1px solid var(--bui-neutral-200);
+}
+
+#presetPickerModal #presetPickerSearch {
+  width: 100%;
+  margin-top: 8px;
+  padding: 8px 12px;
+  font-size: 13px;
+}
+
+#presetPickerModal .provider-picker-body {
+  padding: 14px 20px;
+  background: var(--bui-neutral-100);
+}
+
+#presetPickerModal .provider-picker-footer {
+  padding: 10px 20px;
+  background: var(--bui-neutral-50);
+  border-top: 1px solid var(--bui-neutral-200);
+  font-size: 12px;
+  color: var(--bui-neutral-500);
+}
+
+/* --------------------------------------------------------------------------
+   F. PPT 专属弹窗：风格预设 / 统一风格 / 大纲生成 / HTML 模板预览及子弹窗
+   -------------------------------------------------------------------------- */
+
+#stylePresetModal .style-preset-body {
+  background: var(--bui-neutral-100);
+  padding: 16px 20px;
+}
+
+#stylePresetModal .style-preset-toolbar,
+#stylePresetModal .style-live-preview,
+#stylePresetModal .style-section {
+  background: var(--bui-white);
+  border: 1px solid var(--bui-neutral-200);
+  border-radius: 14px;
+  padding: 12px 14px;
+  box-shadow: var(--bui-shadow-card);
+  margin-bottom: 12px;
+}
+
+#stylePresetModal .style-live-slide {
+  border-radius: 12px;
+  border: 1px solid var(--bui-neutral-200);
+  box-shadow: var(--bui-shadow-sm);
+}
+
+#stylePresetModal .theme-grid > button,
+#stylePresetModal .theme-card {
+  border-radius: 12px;
+  border: 1px solid var(--bui-neutral-200);
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+#stylePresetModal .theme-grid > button:hover,
+#stylePresetModal .theme-card:hover {
+  transform: translateY(-1px);
+  border-color: var(--bui-neutral-300);
+  box-shadow: var(--bui-shadow-sm);
+}
+
+#stylePresetModal :is(.theme-grid > button, .theme-card):is(.active, .selected) {
+  border-color: var(--bui-accent-500);
+  box-shadow: 0 0 0 3px rgba(43, 127, 255, 0.16);
+}
+
+#unifyModal .modal-body,
+#outlineModal .modal-body {
+  background: var(--bui-neutral-50);
+  padding: 18px 20px;
+}
+
+#unifyModal textarea,
+#outlineModal textarea {
+  padding: 12px 14px;
+  line-height: 1.6;
+  font-size: 13px;
+}
+
+#unifyModal .modal-actions-row,
+#outlineModal .modal-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+#htmlPreviewModal .html-preview-body {
+  background: var(--bui-neutral-100);
+  padding: 0;
+}
+
+#htmlPreviewModal .html-template-gallery-sidebar {
+  background: var(--bui-neutral-50);
+  border-right: 1px solid var(--bui-neutral-200);
+}
+
+#htmlPreviewModal .gallery-tabs,
+#htmlPreviewModal .html-preview-center-tabs {
+  background: var(--bui-white);
+  border-bottom: 1px solid var(--bui-neutral-200);
+}
+
+#htmlPreviewModal :is(.gallery-tab, .html-preview-center-tab) {
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--bui-neutral-600);
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+#htmlPreviewModal :is(.gallery-tab, .html-preview-center-tab).active {
+  background: var(--bui-accent-50);
+  color: var(--bui-accent-600);
+}
+
+#htmlPreviewModal .html-preview-stage {
+  background: var(--bui-neutral-100);
+  border-radius: 12px;
+}
+
+#htmlPreviewModal .html-preview-history {
+  border-radius: 14px;
+  border: 1px solid var(--bui-neutral-200);
+  background: var(--bui-white);
+  box-shadow: var(--bui-shadow-lg);
+}
+
+:is(#htmlPreviewEditElModal, #htmlPreviewExtractReviewModal, #htmlPreviewSaveAsCompModal) > * {
+  border-radius: 16px;
+  border: 1px solid var(--bui-neutral-200);
+  background: var(--bui-white);
+  box-shadow: 0 20px 50px -12px rgba(15, 23, 42, 0.18);
+}
+
+/* --------------------------------------------------------------------------
+   G. PDF 专属弹窗：对照翻译（#parallelTranslateModal）
+   -------------------------------------------------------------------------- */
+
+#parallelTranslateModal .modal-body {
+  background: var(--bui-neutral-100);
+  padding: 16px 20px;
+}
+
+#parallelTranslateModal .pt-controls {
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--bui-white);
+  border: 1px solid var(--bui-neutral-200);
+  box-shadow: var(--bui-shadow-xs);
+  margin-bottom: 12px;
+}
+
+#parallelTranslateModal .pt-result {
+  background: var(--bui-white);
+  border: 1px solid var(--bui-neutral-200);
+  border-radius: 14px;
+  box-shadow: var(--bui-shadow-card);
+  padding: 16px 18px;
+  min-height: 220px;
+}
+
+#parallelTranslateModal .pt-status {
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--bui-accent-50);
+  color: var(--bui-accent-700);
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  margin-bottom: 10px;
+}
+
+/* --------------------------------------------------------------------------
+   H. 开发者日志查看器（#devLogViewerModal）
+   -------------------------------------------------------------------------- */
+
+#devLogViewerModal .modal-body {
+  background: var(--bui-neutral-50);
+}
+
+#devLogViewerModal #devLogViewerOutput {
+  border-radius: 0 0 18px 18px;
+}

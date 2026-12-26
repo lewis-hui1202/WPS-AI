@@ -18,7 +18,7 @@ const http = require("http");
 const isWindows = os.platform() === "win32";
 const isLinux = os.platform() === "linux";
 const isMac = os.platform() === "darwin";
-const { cleanMacAuthCache, removeMacDevPublish, removeWindowsDevPublish, sanitizeWindowsPublish, writeMacDevPublish } = require("./dev-publish.js");
+const { buildWindowsDebugPublishXml, cleanMacAuthCache, removeMacDevPublish, removeWindowsDevPublish, sanitizeWindowsPublish, writeMacDevPublish } = require("./dev-publish.js");
 const STATIC_PORT = Number(process.env.WPSJS_PORT || process.env.STATIC_PORT) || 3889;
 const STATIC_PORT_LADDER_SIZE = Number(process.env.STATIC_PORT_LADDER_SIZE) || 20;
 
@@ -306,25 +306,12 @@ function writeWindowsDebugPublish(cwd, port = STATIC_PORT) {
   }
   const dir = path.join(appData, "kingsoft", "wps", "jsaddons");
   const publishPath = path.join(dir, "publish.xml");
-  let otherEntries = [];
+  let existingXml = "";
   try {
-    if (fs.existsSync(publishPath)) {
-      const raw = fs.readFileSync(publishPath, "utf8");
-      otherEntries = raw
-        .split(/\r?\n/)
-        .filter((line) => /<jspluginonline\b/i.test(line) && !/lingxi-ai-dev|lingxi-ai/i.test(line));
-    }
+    if (fs.existsSync(publishPath)) existingXml = fs.readFileSync(publishPath, "utf8");
   } catch (error) { /* ignore */ }
 
-  const entry = `  <jspluginonline name="${escapeXml(name)}" type="${escapeXml(addonType)}" url="http://127.0.0.1:${port}/" debug="" enable="enable_dev" install="null"/>`;
-  const xml = [
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`,
-    `<jsplugins>`,
-    ...otherEntries,
-    entry,
-    `</jsplugins>`,
-    ``
-  ].join("\n");
+  const xml = buildWindowsDebugPublishXml(existingXml, { addonType, name, port });
 
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(publishPath, xml, "utf8");

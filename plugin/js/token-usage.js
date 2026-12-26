@@ -6,6 +6,8 @@
   const STORAGE_KEY = "lingxi_token_usage_v1";
   const listeners = new Set();
   const session = { input: 0, output: 0, total: 0, calls: 0 };
+  // 最近一次请求的 prompt token，压缩用它判断是不是该提前压。
+  let lastPromptTokens = 0;
 
   function loadAll() {
     try {
@@ -123,6 +125,7 @@
   function record({ provider, model, input, output, ts: recordTs } = {}) {
     const inTok = Math.max(0, Number(input) || 0);
     const outTok = Math.max(0, Number(output) || 0);
+    if (inTok > 0) lastPromptTokens = inTok;
     if (inTok === 0 && outTok === 0) return;
     const mdl = String(model || "unknown");
     const prov = String(provider || "unknown");
@@ -186,5 +189,7 @@
   }
   function offChange(fn) { listeners.delete(fn); }
 
-  global.WpsAiTokenUsage = { record, getBreakdown, getTotals, getSession, getDailyBreakdown, clear, onChange, offChange };
+  function getLastPromptTokens() { return lastPromptTokens; }
+
+  global.WpsAiTokenUsage = { record, getBreakdown, getTotals, getSession, getLastPromptTokens, getDailyBreakdown, clear, onChange, offChange };
 })(window);

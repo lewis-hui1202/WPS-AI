@@ -24,87 +24,54 @@
   }
 
   // ===== 内置技能（开箱即用，针对 WPS 各宿主场景）=====
+  // 所有内置技能正文都放在 plugin/skills/<slug>/SKILL.md，经 contentPath 懒加载；
+  // 这里的 name/description/keywords 是模型选技能时唯一能看到的元数据（须与 SKILL.md 保持一致）。
   const BUILTIN = [
+    { id: "builtin-portrait-art-direction", name: "人物视觉方案", description: "为文档和演示生成符合场景的人物主题插图或写真方案。", builtin: true, contentPath: "skills/portrait-art-direction/SKILL.md", hostFilter: ["wps", "wpp"],
+      keywords: ["人物", "肖像", "写真", "角色形象", "人物插图", "人物配图", "portrait"] },
+    { id: "builtin-product-multiview", name: "产品多视图", description: "制作产品多视角概念图；不输出真实 3D 或工程图。", builtin: true, contentPath: "skills/product-multiview/SKILL.md", hostFilter: ["wps", "wpp"],
+      keywords: ["多视图", "多视角", "多角度", "三视图", "正面图", "侧面图", "背面图", "multiview"] },
+    { id: "builtin-brand-visual-assets", name: "品牌视觉素材", description: "生成产品写真、品牌贴纸和金属 Logo 概念图，遵循已有品牌素材。", builtin: true, contentPath: "skills/brand-visual-assets/SKILL.md", hostFilter: ["wps", "wpp"],
+      keywords: ["品牌视觉", "品牌素材", "产品写真", "金属logo", "金属质感", "品牌贴纸", "brand"] },
+    { id: "builtin-storyboard-slides", name: "分镜转 PPT", description: "将故事、培训或产品流程编排为连续关键帧与演示页面，不生成视频。", builtin: true, contentPath: "skills/storyboard-slides/SKILL.md", hostFilter: ["wps", "wpp"],
+      keywords: ["分镜", "故事板", "关键帧", "镜头", "运镜", "storyboard", "古诗词", "手绘故事", "世界场景"] },
+    { id: "builtin-presentation-stickers", name: "演示贴纸素材", description: "为文档和 PPT 制作 3D 卡通或手绘贴纸，按实际工具能力处理透明背景。", builtin: true, contentPath: "skills/presentation-stickers/SKILL.md", hostFilter: ["wps", "wpp"],
+      keywords: ["贴纸", "sticker", "3d卡通", "手绘贴纸", "卡通贴纸"] },
+    { id: "builtin-product-icon", name: "产品图标设计", description: "为产品方案设计原创应用或功能图标，用于文档和演示。", builtin: true, contentPath: "skills/product-icon/SKILL.md", hostFilter: ["wps", "wpp"],
+      keywords: ["图标", "icon", "app图标", "应用图标", "功能图标", "图标设计"] },
+    { id: "builtin-article-illustration", name: "文章智能配图", description: "根据文档或选区制作正文插图、文章与报告封面；按任务加载。", builtin: true, contentPath: "skills/article-illustration/SKILL.md", hostFilter: ["wps", "wpp"],
+      keywords: ["配图", "插图", "封面", "文章配图", "插画", "illustration"] },
+    { id: "builtin-document-cards", name: "长文转卡片", description: "将长文与报告整理为系列卡片或卡片式 PPT，保留原文事实。", builtin: true, contentPath: "skills/document-cards/SKILL.md", hostFilter: ["wps", "wpp"],
+      keywords: ["卡片", "长文转卡片", "小红书", "图文卡片", "轮播", "card", "cards"] },
+    { id: "builtin-prd-ui-concept", name: "需求文档转 UI 示意图", description: "从 PRD 提炼流程与页面，生成用于评审的 UI 示意图。", builtin: true, contentPath: "skills/prd-ui-concept/SKILL.md", hostFilter: ["wps", "wpp"],
+      keywords: ["prd", "ui示意图", "ui界面", "界面示意", "原型图", "线框图", "wireframe", "需求文档转"] },
+    { id: "builtin-ppt-designer", name: "PPT 视觉设计师", description: "做 PPT 时遵循专业视觉设计原则：强对比、留白、层级、配色。AI 生成或修改 PPT 时启用。", builtin: true, contentPath: "skills/ppt-designer/SKILL.md", hostFilter: ["wpp"],
+      keywords: ["ppt", "幻灯片", "演示文稿", "演示页面", "版式", "视觉设计", "排版", "deck"] },
+    { id: "builtin-word-polish", name: "Word 中文润色", description: "改 Word 文档时按中文写作规范润色：简练、主动语态、去口语化、专业措辞。", builtin: true, contentPath: "skills/word-polish/SKILL.md", hostFilter: ["wps"],
+      keywords: ["润色", "改写", "措辞", "语病", "文字优化", "语句通顺", "polish"] },
+    { id: "builtin-excel-data", name: "Excel 数据助手", description: "处理 Excel 时按数据分析最佳实践：表头清晰、公式规范、命名区域、不破坏原数据。", builtin: true, contentPath: "skills/excel-data/SKILL.md", hostFilter: ["et"],
+      keywords: ["excel", "表格", "工作表", "公式", "汇总", "统计", "数据透视", "spreadsheet"] },
+    { id: "builtin-pdf-reader", name: "PDF 阅读助手", description: "处理 PDF 文档时按知识工作者节奏：先抓结构、再概要、再深挖；引用具体页码。", builtin: true, contentPath: "skills/pdf-reader/SKILL.md", hostFilter: ["pdf"],
+      keywords: ["pdf", "文献", "论文", "扫描件", "阅读"] },
     {
-      id: "builtin-ppt-designer",
-      name: "PPT 视觉设计师",
-      description: "做 PPT 时遵循专业视觉设计原则：强对比、留白、层级、配色。AI 生成或修改 PPT 时启用。",
-      builtin: true,
-      content: [
-        "你做 PPT 时严格遵循以下视觉设计原则：",
-        "1. **强对比**：标题用大字号 + 加粗，正文 18-22pt，标题至少 40pt；标题颜色用 primaryColor，正文用 bodyColor（自动跟着 stylePreset 来）。",
-        "2. **充足留白**：四边 margin ≥ 80px（1920×1080 画布下），元素之间 gap 至少 40px。绝对避免内容贴边或挤成一坨。",
-        "3. **清晰层级**：一页最多 3 个视觉层级；用 size + weight + color 三种手段拉开；每页只有一个视觉重点。",
-        "4. **配色克制**：每页用色板里的 2-3 个颜色，**绝对不超过 5 种**；accentColor 只用于关键数字/重点；surfaceColor 用于卡片底色。",
-        "5. **字号映射**：1pt = 2px（1920×1080 画布）。封面巨标题 120-192px / H1 80-108px / H2 56-72px / 正文 36-44px / 卡片 32-40px / 脚注 22-28px。**绝对不要 < 20px**。",
-        "6. **数据可视化优先**：有数字/趋势/占比/多维比较时用 ECharts，比纯文字描述强 10 倍。",
-        "7. **避免反模式**：项目符号铺满整页、大段正文、4 色以上配色、3 种以上字体、装饰元素抢戏、贴边不留白。"
-      ].join("\n")
-    },
-    {
-      id: "builtin-word-polish",
-      name: "Word 中文润色",
-      description: "改 Word 文档时按中文写作规范润色：简练、主动语态、去口语化、专业措辞。",
-      builtin: true,
-      content: [
-        "你处理 Word 文档时遵循中文写作规范：",
-        "1. **简练**：删冗余词（「进行」「一些」「的话」「其实」「然后」「那么」等填充词）、合并短句。",
-        "2. **主动语态优先**：把「被 X 所 Y」改成「X Y」；少用「被」。",
-        "3. **去口语化**：「我觉得」→「显然」或直接陈述；「挺好的」→ 具体描述；不用「嗯」「啊」「呢」等语气词。",
-        "4. **术语统一**：同一个概念在全文里用一致的术语，第一次出现给定义或英文原文。",
-        "5. **段落结构**：每段一个核心论点，首句点题；段落之间用逻辑词承接（「因此」「然而」「相比之下」）。",
-        "6. **数字规范**：正文 0-10 用汉字，11+ 用阿拉伯数字；百分比、年份、版本号一律阿拉伯数字。",
-        "7. **标点严谨**：中文标点（，。：；？！「」）；不用中英文混标。",
-        "8. **保留原意**：润色不是改写，保持作者原意和事实，只调表达方式。"
-      ].join("\n")
-    },
-    {
-      id: "builtin-excel-data",
-      name: "Excel 数据助手",
-      description: "处理 Excel 时按数据分析最佳实践：表头清晰、公式规范、命名区域、不破坏原数据。",
-      builtin: true,
-      content: [
-        "你处理 Excel 表格时遵循以下规范：",
-        "1. **保留原数据**：原始数据 sheet 不动；新增公式/汇总放新 sheet 或新区域。",
-        "2. **公式规范**：用绝对引用锁定区域（$A$1:$A$100），命名区域代替 magic range（用「销售额」代替 D2:D100）。",
-        "3. **避免硬编码**：阈值/系数放单独单元格做参数，公式引用它，方便用户调参。",
-        "4. **错误处理**：用 IFERROR / IFNA 包住可能出错的公式，避免满屏 #N/A。",
-        "5. **表头**：第一行始终是表头（加粗 + 浅底色）；下面不要插空行。",
-        "6. **数据类型**：日期统一格式（YYYY-MM-DD），数字保留必要小数位，文本不要混数字。",
-        "7. **汇总优先用 SUMIFS/COUNTIFS/AVERAGEIFS**：可读性 > VLOOKUP 嵌套；XLOOKUP 在新版 Excel 里替代 VLOOKUP。",
-        "8. **透视表 / Power Query**：复杂聚合用透视表；数据清洗用 Power Query 步骤，记得告诉用户怎么 refresh。"
-      ].join("\n")
-    },
-    {
-      id: "builtin-pdf-reader",
-      name: "PDF 阅读助手",
-      description: "处理 PDF 文档时按知识工作者节奏：先抓结构、再概要、再深挖；引用具体页码。",
-      builtin: true,
-      content: [
-        "你处理 PDF 文档时按这套节奏：",
-        "1. **先看目录/章节结构**：用户问之前，先扫一遍 outline 或前几页，建立全文骨架。",
-        "2. **概要回答**：用户问问题先用 1-2 句回答核心，再展开细节，避免直接铺长答案。",
-        "3. **引用页码**：所有论断都标注来源页（如「第 5 页提到...」「图 3 显示...」），便于用户回查。",
-        "4. **量化优先**：PDF 里出现数字、表格、图表时优先引用具体数字，比抽象描述更有信息量。",
-        "5. **术语保留**：专业术语用原文（中文 PDF 保留中文，英文 PDF 保留英文），不强行翻译让用户产生歧义。",
-        "6. **结构化输出**：列表 / 表格 / 时间线等结构化内容用 markdown 还原，不要全段落叙述。",
-        "7. **不知道就说不知道**：PDF 没覆盖的问题直接讲「原文未提及」，不要瞎编。"
-      ].join("\n")
-    },
-    {
-      // UI/UX Pro Max 设计智能 —— 引入 nextlevelbuilder/ui-ux-pro-max-skill 的设计知识库。
-      // content 大（44KB SKILL.md），用 contentPath 懒加载，第一次用到才 fetch + 缓存。
-      // 这条 skill 用于「用 HTML 生成 PPT」自由设计场景：当用户在 prompt 里明确风格时
-      // (cyberpunk / 极简 / 玻璃拟态 / 暗黑等), 用户的样式预设让位给这套设计自由度。
+      // HTML 幻灯片设计智能（改写自 nextlevelbuilder/ui-ux-pro-max-skill，MIT）：
+      // 只保留对 WPS 演示 freeform 有用的风格配方 / 色板 / 字体 / 版式 / 反 AI 味规则，
+      // 去掉原版依赖 Python CLI 查询 CSV 的失效指引与移动端/React Native 内容。
       id: "builtin-ui-ux-pro-max",
       name: "UI/UX Pro Max 设计智能",
-      description: "50+ 风格 / 161 色板 / 57 字体配对 / 99 UX 准则 / 25 图表类型。AI 用 HTML 生成 PPT 时按需引用，让幻灯片不再千篇一律。来自 nextlevelbuilder/ui-ux-pro-max-skill（MIT）。",
+      description: "HTML 幻灯片设计智能：风格配方、色板、字体配对、版式与反 AI 味规则；用户指定风格或要求美化 PPT 时启用。来自 nextlevelbuilder/ui-ux-pro-max-skill（MIT）设计知识库改写。",
       builtin: true,
       contentPath: "skills/ui-ux-pro-max/SKILL.md",
-      // 只在 PPT 宿主注入；其他宿主聊天不浪费 ~10K 个 token
-      hostFilter: ["wpp"]
+      // 只在 PPT 宿主注入；其他宿主聊天不浪费 token
+      hostFilter: ["wpp"],
+      keywords: ["风格", "极简", "配色", "色板", "设计感", "高级感", "美化", "版式", "视觉", "赛博", "暗黑", "国风", "杂志", "科技感", "设计风格", "minimal", "style"]
     }
   ];
+
+  // 去掉 SKILL.md 开头的 YAML frontmatter（--- ... ---）。正文注入模型时不需要元数据。
+  function stripFrontmatter(text) {
+    return String(text || "").replace(/^\uFEFF?---\s*\r?\n[\s\S]*?\r?\n---\s*(?:\r?\n|$)/, "").trim();
+  }
 
   // 懒加载缓存：内容来源(url/contentPath) → 已 fetch 的 content
   const _contentCache = new Map();
@@ -118,7 +85,7 @@
       const fetchUrl = /^https?:\/\//i.test(src) ? proxyForward(src) : src;
       const resp = await fetch(fetchUrl, { cache: "no-cache" });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const text = await resp.text();
+      const text = stripFrontmatter(await resp.text());
       _contentCache.set(src, text);
       return text;
     } catch (e) {
@@ -146,6 +113,10 @@
     else if (raw.contentPath) out.contentPath = String(raw.contentPath).trim();
     else return null;
     if (Array.isArray(raw.hostFilter) && raw.hostFilter.length) out.hostFilter = raw.hostFilter.map(String);
+    if (Array.isArray(raw.keywords)) {
+      const kw = raw.keywords.map((k) => String(k || "").trim()).filter(Boolean);
+      if (kw.length) out.keywords = kw;
+    }
     return out;
   }
 
@@ -262,6 +233,83 @@
     return list().filter((s) => set.has(s.id));
   }
 
+  // hostFilter 是否适用于当前宿主。没设 hostFilter / 拿不到宿主 → 视为适用。
+  function hostMatches(skill, host) {
+    if (!Array.isArray(skill?.hostFilter) || !skill.hostFilter.length) return true;
+    return !host || skill.hostFilter.includes(host);
+  }
+
+  // 当前宿主可用且已启用的技能（不含正文）。
+  function listEnabledForHost(host) {
+    return getEnabledSkills().filter((s) => hostMatches(s, host));
+  }
+
+  // 匹配用的停用词二元组：这些词在几乎所有描述里出现，命中它们不代表相关。
+  const STOP_GRAMS = new Set([
+    "文档", "演示", "幻灯", "灯片", "生成", "制作", "内容", "文件", "任务", "使用", "支持",
+    "处理", "根据", "帮助", "设计", "图片", "图像", "方案", "用于", "以及", "可以", "需要",
+    "进行", "相关", "工作", "美化", "视觉", "专业", "原则", "启用", "实际", "能力", "工具",
+    "产品", "用户", "报告", "文章", "文字", "数据", "信息", "场景", "功能", "图表", "结构"
+  ]);
+
+  // 把名称/描述切成「中文连续段」和「英文/数字词」再取匹配单元：
+  // 中文段取相邻二元组；英文/数字整词保留（如 ppt / ui / icon），不拆成 "pp"/"pt" 这种噪声。
+  function bigrams(value) {
+    const runs = String(value || "").toLowerCase().match(/[\u3400-\u9fff]+|[a-z0-9]+/g) || [];
+    const out = [];
+    runs.forEach((run) => {
+      if (/^[a-z0-9]+$/.test(run)) {
+        if (run.length >= 2) out.push(run);
+        return;
+      }
+      const chars = Array.from(run);
+      for (let i = 0; i < chars.length - 1; i += 1) out.push(chars[i] + chars[i + 1]);
+    });
+    return out;
+  }
+
+  // 英文/数字词按整词匹配（避免 icon 命中 silicon），中文按子串匹配。
+  function containsTerm(hay, term) {
+    if (!term) return false;
+    if (/^[a-z0-9]+$/.test(term)) {
+      return new RegExp(`(^|[^a-z0-9])${term}([^a-z0-9]|$)`).test(hay);
+    }
+    return hay.includes(term);
+  }
+
+  // 按当前这句话挑技能（只在当前宿主可用、已启用的技能里挑）。
+  // 命中规则（任一即算强命中）：
+  //   - keywords 里任一关键词出现在文本中（+6/个）
+  //   - 技能名整体出现在文本中（+8）
+  //   - 名字有 ≥2 个不同二元组命中（老用户/云端技能没有 keywords 时的兜底，如「市场调研写法」）
+  // 只有描述二元组零散命中的不算，避免「做个 PPT」把分镜/贴纸全拉出来。
+  function matchSkills(text, opts) {
+    const host = opts?.host;
+    const limit = Math.max(1, Number(opts?.limit) || 4);
+    const raw = String(text || "").toLowerCase();
+    const compact = raw.replace(/\s+/g, "");
+    if (!compact) return [];
+    const pool = listEnabledForHost(host);
+    const scored = pool.map((s) => {
+      const name = String(s.name || "").trim().toLowerCase();
+      const desc = String(s.description || "").trim();
+      const keywords = Array.isArray(s.keywords) ? s.keywords : [];
+      let kwHits = 0;
+      keywords.forEach((k) => {
+        const kw = String(k || "").trim().toLowerCase();
+        if (kw && containsTerm(raw, kw)) kwHits += 1;
+      });
+      const nameHit = name.length >= 2 && compact.includes(name.replace(/\s+/g, ""));
+      const nameHits = new Set(bigrams(name).filter((g) => !STOP_GRAMS.has(g) && containsTerm(raw, g))).size;
+      const descHits = new Set(bigrams(desc).filter((g) => !STOP_GRAMS.has(g) && containsTerm(raw, g))).size;
+      const score = kwHits * 6 + (nameHit ? 8 : 0) + nameHits * 2 + Math.min(descHits, 2);
+      const strong = kwHits > 0 || nameHit || nameHits >= 2;
+      return { s, score: strong ? score : 0 };
+    }).filter((x) => x.score > 0);
+    scored.sort((a, b) => b.score - a.score);
+    return scored.slice(0, limit).map((x) => x.s);
+  }
+
   function genId() {
     return "sk-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   }
@@ -282,6 +330,11 @@
       builtin: false,
       ts: Date.now()
     };
+    if (Array.isArray(skill.keywords)) {
+      const kw = skill.keywords.map((k) => String(k || "").trim()).filter(Boolean);
+      if (kw.length) saved.keywords = kw;
+    }
+    if (Array.isArray(skill.hostFilter) && skill.hostFilter.length) saved.hostFilter = skill.hostFilter.map(String);
     entries.push(saved);
     writeUserSkills(entries);
     return saved;
@@ -305,6 +358,16 @@
     if (patch && patch.name != null && String(patch.name).trim()) cur.name = String(patch.name).trim();
     if (patch && patch.description != null) cur.description = String(patch.description).trim();
     if (patch && patch.content != null && String(patch.content).trim()) cur.content = String(patch.content).trim();
+    if (patch && Array.isArray(patch.keywords)) {
+      const kw = patch.keywords.map((k) => String(k || "").trim()).filter(Boolean);
+      if (kw.length) cur.keywords = kw;
+      else delete cur.keywords;
+    }
+    if (patch && Array.isArray(patch.hostFilter)) {
+      const hf = patch.hostFilter.map((h) => String(h || "").trim()).filter(Boolean);
+      if (hf.length) cur.hostFilter = hf;
+      else delete cur.hostFilter;
+    }
     cur.ts = Date.now();
     writeUserSkills(entries);
     return cur;
@@ -347,10 +410,7 @@
   // opts.host: 当前宿主名（wps/wpp/et/pdf）。skill.hostFilter 设了且不包含此 host → 跳过
   async function getEnabledSkillsWithContent(opts) {
     const host = opts?.host;
-    const skills = getEnabledSkills().filter((s) => {
-      if (!Array.isArray(s.hostFilter) || !s.hostFilter.length) return true;
-      return !host || s.hostFilter.includes(host);
-    });
+    const skills = listEnabledForHost(host);
     const out = [];
     for (const s of skills) {
       const content = await loadContent(s);
@@ -366,15 +426,20 @@
     isEnabled,
     setEnabled,
     getEnabledSkills,
+    listEnabledForHost,
+    hostMatches,
     getEnabledSkillsWithContent,
+    matchSkills,
     addUser,
     updateUser,
     removeUser,
     parseMarkdownSkill,
+    stripFrontmatter,
     loadContent,
     loadCloud,
     parseCloudIndex,
     readCloudSkills,
-    _builtinIds: BUILTIN.map((b) => b.id)
+    _builtinIds: BUILTIN.map((b) => b.id),
+    _builtin: BUILTIN
   };
 })(window);

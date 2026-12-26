@@ -74,6 +74,13 @@
     conv.eventsV2 = Array.isArray(conv.eventsV2) ? conv.eventsV2 : [];
     conv.todos = normalizeTodos(conv.todos);
     conv.todoMeta = normalizeTodoMeta(conv.todoMeta);
+    // 文档生成阶段机状态（可选）；非法值丢弃，避免脏数据卡死闸门
+    try {
+      const pipe = global.WpsAiDocPipeline?.normalizePipeline?.(conv.pipeline) || null;
+      conv.pipeline = pipe;
+    } catch (e) {
+      conv.pipeline = null;
+    }
     return conv;
   }
 
@@ -123,14 +130,32 @@
     else persistNow(); // idle-persist 未加载（极早期/单测环境）退回立即执行
   }
 
+  // 把「服务端合并结果 / 旧快照」按 id 合回当前内存：同 id 取 updatedAt 更新的一方，
+  // base 里没有的 id 保留 incoming 的。用于 persistNow 的回包 —— 那个回包对应的是
+  // 发出请求那一刻的快照，慢回包绝不能直接 conversations = arr 把之后的新改动冲掉
+  //（工具循环里连续 todo_patch 时就会发生：t7 标了 completed，被几百毫秒前的旧回包冲回 pending）。
+  function mergeByIdNewerWins(baseArr, incomingArr) {
+    const byId = new Map();
+    for (const it of (Array.isArray(baseArr) ? baseArr : [])) {
+      if (it && it.id != null) byId.set(it.id, it);
+    }
+    for (const it of (Array.isArray(incomingArr) ? incomingArr : [])) {
+      if (!it || it.id == null) continue;
+      const prev = byId.get(it.id);
+      if (!prev) { byId.set(it.id, it); continue; }
+      if ((Number(it.updatedAt) || 0) > (Number(prev.updatedAt) || 0)) byId.set(it.id, it);
+    }
+    return Array.from(byId.values());
+  }
+
   function persistNow() {
     let p;
     try { p = global.WpsAiStore.mergeList(STORAGE_KEY, conversations, "id", "updatedAt"); } catch (e) { return; }
     Promise.resolve(p).then((arr) => {
       if (Array.isArray(arr)) {
-        const capped = capConvs(arr);
-        conversations = capped;
-        if (capped.length !== arr.length) persistExact();
+        // 与当前内存再合一次再收口：回包可能比本地现状旧，谁 updatedAt 新用谁。
+        conversations = capConvs(mergeByIdNewerWins(conversations, arr));
+        if (conversations.length !== arr.length) persistExact();
         notify();
       }
     }).catch((e) => {
@@ -253,6 +278,7 @@
     const conv = {
       id: newId(),
       title: "新对话",
+      docPath: global.WpsAiBackup?.getCurrentDocPath?.() || (docKey && !docKey.startsWith("id:") ? docKey : ""),
       createdAt: Date.now(),
       updatedAt: Date.now(),
       messages: [],
@@ -480,10 +506,19 @@
     if (!current) {
       current = createNew();
     }
-    current.messages = (messages || []).map((m) => ({
-      role: m.role,
-      content: typeof m.content === "string" ? m.content : JSON.stringify(m.content)
-    }));
+    current.messages = (messages || []).map((m) => {
+      const stored = {
+        role: m.role,
+        content: typeof m.content === "string" ? m.content : JSON.stringify(m.content)
+      };
+      // 工具往返要跨轮保留。reasoning_content 不存，DeepSeek 不接受跨轮带回。
+      if (m.role === "assistant" && Array.isArray(m.tool_calls) && m.tool_calls.length) stored.tool_calls = m.tool_calls;
+      if (m.role === "tool") {
+        if (m.tool_call_id) stored.tool_call_id = m.tool_call_id;
+        if (m.name) stored.name = m.name;
+      }
+      return stored;
+    });
     current.updatedAt = Date.now();
     // 标题：只在还是默认"新对话"时根据首句用户消息自动生成
     if (current.title === "新对话" && messages && messages.length > 0) {
@@ -563,6 +598,38 @@
     return setConversationTodos(conversationId, [], { enabled: false, source: "" });
   }
 
+  function getConversationPipeline(conversationId) {
+    const conv = conversationId
+      ? conversations.find((c) => c.id === conversationId)
+      : getCurrent();
+    if (!conv) return null;
+    try {
+      return global.WpsAiDocPipeline?.normalizePipeline?.(conv.pipeline) || null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function setConversationPipeline(conversationId, pipeline) {
+    const conv = conversationId
+      ? conversations.find((c) => c.id === conversationId)
+      : getCurrent();
+    if (!conv) return false;
+    let next = null;
+    if (pipeline) {
+      try {
+        next = global.WpsAiDocPipeline?.normalizePipeline?.(pipeline) || null;
+      } catch (e) {
+        next = null;
+      }
+    }
+    conv.pipeline = next;
+    conv.updatedAt = Date.now();
+    persist();
+    notify();
+    return true;
+  }
+
   function subscribe(fn) {
     listeners.add(fn);
     return () => listeners.delete(fn);
@@ -587,6 +654,8 @@
     setConversationTodos,
     patchConversationTodo,
     clearConversationTodos,
+    getConversationPipeline,
+    setConversationPipeline,
     syncMessages,
     appendTurnEvents,
     appendTurnEventsV2,

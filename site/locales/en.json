@@ -5,48 +5,49 @@
     "docs": "Docs",
     "changelog": "Changelog",
     "github": "GitHub",
-    "brand_sub": "WPS Office AI Assistant"
+    "brand_sub": "WPS AI Assistant"
   },
   "footer": {
-    "copy": "© {year} Wenxiaozhou · Built with Claude vibe coding"
+    "copy": "© {year} Wenxiaozhou, built with vibe coding",
+    "stats": "Site Stats"
   },
   "index": {
-    "rename_notice": "Brand notice: To avoid confusion with WPS's official plugin, this add-in has been renamed from Lingxi AI to Wenxiaozhou.",
+    "rename_notice": "Formerly Lingxi AI, now renamed to Wenxiaozhou.",
     "badge_released": "v{version} · Released",
     "head_title": "Wenxiaozhou · Multi-host AI Assistant for WPS Office",
-    "h1_1": "An AI Assistant Built for",
-    "h1_2": "WPS Office",
-    "lead": "A single TaskPane running across WPS Writer, Spreadsheets, Presentation, and PDF. Hook up multiple LLMs (Codex / OpenAI / Anthropic / Gemini / Azure / OpenAI-compatible — 15 presets) plus two-way MCP, and let AI read and write documents directly through 149 tools — conditional formatting, charts, comment & revision review, PPT generation, PDF translation, all in a single chat.",
-    "btn_download": "Download Now",
+    "h1_1": "AI that edits WPS files directly",
+    "h1_2": "",
+    "lead": "One sidebar for Writer, Sheets, Slides, and PDF. Connect 15 AI providers and MCP to format, chart, present, and translate in one chat.",
+    "btn_download": "Download now",
     "alt_link_prefix": "More versions:",
     "alt_link_github": "GitHub Releases",
     "window_title": "WPS Writer · Wenxiaozhou",
     "msg_user": "Summarize this into 3 key points",
     "msg_ai_name": "Wenxiaozhou",
-    "msg_ai_status": "Selection read, calling {tool} to write directly to the document...",
-    "composer_placeholder": "Ask something / {'@'} to select context",
-    "features_title": "Key Features",
+    "msg_ai_status": "Selection read, running {tool}",
+    "composer_placeholder": "Ask anything, or type {'@'} for context",
+    "features_title": "Built for daily WPS Office work",
     "features": [
-      { "title": "Universal TaskPane", "desc": "A unified panel for Writer, Spreadsheets, Presentation, and PDF. Presentation presets are encapsulated into a separate WPS dialog window." },
-      { "title": "Multi-protocol · Multi-LLM", "desc": "Codex / Anthropic / native Gemini / Azure OpenAI / OpenAI Responses + OpenAI-compatible — 15 presets, plus two-way MCP to reach external tools. Switch anytime via provider groupings." },
-      { "title": "149 Tools, Direct Editing", "desc": "From reading & writing text to conditional formatting / data validation / charts / tables / sparklines, comment & revision review, paragraph & page layout, animations / SmartArt, export PDF / save-as / print — AI acts through tools." },
-      { "title": "Multimodal + Live Reasoning", "desc": "Attach images or PDFs as context; reasoning streams live in arrival order, with parameters auto-mapped per provider." },
-      { "title": "PPT Themes & Charts", "desc": "50+ design palettes and 17 HTML layouts. AI generates and rewrites themes, charts and layouts directly, with a drag-and-drop visual editor." },
-      { "title": "Out-of-the-box · Cross-platform", "desc": "Built-in portable Node runtime. Runs on Windows, macOS, and Linux, including domestic OS like Kylin and UOS." }
+      { "title": "One sidebar across four apps", "desc": "Writer, Spreadsheets, Presentation, and PDF share one panel, with settings and presets in clean native dialogs." },
+      { "title": "Switch between leading models", "desc": "15 LLM presets across Codex, OpenAI, Anthropic, Gemini, and Azure, plus 7 image channels and two-way MCP." },
+      { "title": "Direct document editing", "desc": "200 callable tools (62 Writer, 62 Sheets, 55 Slides, 6 PDF, 15 shared) edit formatting, charts, and revisions in place." },
+      { "title": "Multimodal input and live reasoning", "desc": "Attach images or PDFs as context. Reasoning streams live in arrival order with parameters mapped per provider." },
+      { "title": "Slide themes and visual editing", "desc": "Choose from 46 style presets and 17 HTML layouts, then fine-tune generated slides directly by dragging elements." },
+      { "title": "Ready to install on every desktop", "desc": "Ships with a portable Node runtime for Windows, macOS, Linux, Kylin, and UOS." }
     ],
     "community": {
       "title": "Need help? Join our community",
-      "lead": "Scan the QR code to follow our WeChat Official Account, reply 'ai' to get the group link, discuss with other users, and report bugs.",
-      "step1": "Scan the QR code with WeChat and follow",
-      "step2": "Reply 'ai' in the chat dialog",
-      "step3": "Get the group link to join and report issues",
+      "lead": "Scan the QR code on WeChat and reply 'ai' to get the group link, share workflows, or report bugs.",
+      "step1": "Scan the QR code in WeChat and follow",
+      "step2": "Reply 'ai' in the official account chat",
+      "step3": "Join the group to share feedback and tips",
       "qr_label": "Scan to follow on WeChat"
     },
     "stats": [
-      { "num": "4", "label": "Full Host Coverage", "sub": "Writer / Spreadsheets / Presentation / PDF" },
-      { "num": "15+", "label": "Preset AI Providers", "sub": "Codex / Claude / Gemini / Azure / DeepSeek…" },
-      { "num": "149", "label": "Callable Tools", "sub": "read-write / format / charts / review / export…" },
-      { "num": "100%", "label": "AI vibe coding", "sub": "by Claude · Zero manual coding" }
+      { "num": "4", "label": "WPS hosts supported", "sub": "Writer, Sheets, Slides, PDF" },
+      { "num": "15", "label": "Provider presets", "sub": "Plus 7 image channels & two-way MCP" },
+      { "num": "200", "label": "Callable tools", "sub": "Writer 62, Sheets 62, Slides 55, PDF 6, Shared 15" },
+      { "num": "100%", "label": "vibe coding", "sub": "Built end-to-end with AI" }
     ]
   },
   "download": {
@@ -236,6 +237,7 @@
       {
         "version": "1.4.8",
         "date": "2026-10-29",
+        "tag": "latest",
         "summary": "Fix local proxy port detection.",
         "sections": [
           {
@@ -257,7 +259,6 @@
       {
         "version": "1.4.7",
         "date": "2026-08-07",
-        "tag": "latest",
         "summary": "A big multi-protocol expansion (native Google Gemini / Azure OpenAI / generic OpenAI Responses, 15 presets in total with OpenAI-compatible), two-way MCP (Server exposing WPS tools to external agents, and Client connecting to external MCP services), live reasoning echo, and a one-shot batch of 49 host tools (conditional formatting / data validation / charts / sparklines / tables / comment read-write / revision review / paragraph & page layout / animation / SmartArt / export PDF / save-as / print), bringing the host-tool count to 149.",
         "sections": [
           {
@@ -541,9 +542,9 @@
       }
     ],
     "sections": {
-      "features": "🌟 Features",
-      "fixes": "🐛 Bug Fixes",
-      "chores": "🔧 Chores & Optimization"
+      "features": "Features",
+      "fixes": "Bug Fixes",
+      "chores": "Chores & Optimization"
     }
   }
 }

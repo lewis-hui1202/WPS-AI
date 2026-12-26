@@ -42,6 +42,16 @@ test("user message.end 透传 quickAction 到 text block（回放折叠操作盒
   assert.equal(out[1].quickAction, null);
 });
 
+test("引导补充消息 steer 透传到 text block（回放带「补充」标签）", () => {
+  const blocks = loadChatBlocks();
+  const out = blocks.fromEvents([
+    { type: "message.end", role: "user", text: "做完表格也要美化一下", steer: true },
+    { type: "message.end", role: "user", text: "普通消息" }
+  ]);
+  assert.equal(out[0].steer, true);
+  assert.equal(out[1].steer, false);
+});
+
 test("builds tool and status blocks from standard events", () => {
   const blocks = loadChatBlocks();
   const out = blocks.fromEvents([

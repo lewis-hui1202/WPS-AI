@@ -23,6 +23,15 @@ test("plan: 未超阈值不压缩", () => {
   assert.equal(C.plan(msgs(C.TRIGGER_MSGS), null), null); // 刚好等于阈值不触发
 });
 
+test("plan: prompt token 过窗口七成提前压；上下文超限错误可识别", () => {
+  const C = loadCompress();
+  assert.equal(C.contextWindow("deepseek-v4"), 128000);
+  assert.equal(C.plan(msgs(10), null, { promptTokens: 90000, modelId: "deepseek-v4" }).start, 0);
+  assert.equal(C.plan(msgs(10), null, { promptTokens: 80000, modelId: "deepseek-v4" }), null);
+  assert.equal(C.isContextOverflow(new Error("This model's maximum context length is 128000 tokens")), true);
+  assert.equal(C.isContextOverflow(new Error("invalid api key")), false);
+});
+
 test("plan: 超条数阈值 → 压缩到只留最近 keepRecent 条（balanced 档）", () => {
   const C = loadCompress();
   const history = msgs(30);

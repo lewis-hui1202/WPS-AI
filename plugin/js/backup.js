@@ -294,8 +294,12 @@
     const { app, doc, host } = getActiveDoc();
     if (!doc) return { ok: false, error: "未检测到打开的文档" };
 
-    // 1. 取路径——未保存的新文档没路径，跳过备份
-    const docPath = getCurrentDocPath();
+    // 1. 取路径——未保存的新文档先自动落盘到临时草稿目录 ~/.lingxi-ai/drafts/，保障备份/回滚可用
+    let docPath = getCurrentDocPath();
+    if (!docPath) {
+      const drafted = await ensureDraftSaved("capture");
+      docPath = drafted?.docPath || getCurrentDocPath();
+    }
     if (!docPath) {
       // 把能拿到的字段也带回去，方便排错
       let fullName = "", p = "", n = "";
@@ -345,6 +349,26 @@
       };
     } catch (e) {
       return { ok: false, error: `代理连不上：${e?.message || e}` };
+    }
+  }
+
+  // AI 修改后立即落盘：避免 UI 已显示修订但磁盘仍是旧文件。
+  // 不弹另存为对话框：没有路径的新文档直接跳过，由前端提示用户手动保存。
+  async function saveActiveDocument() {
+    const { doc, host } = getActiveDoc();
+    if (!doc) return { ok: false, skipped: true, reason: "no-document", host: host || null };
+    const docPath = getCurrentDocPath();
+    if (!docPath) {
+      return { ok: false, skipped: true, reason: "no-path", host: host || null, docPath: null };
+    }
+    if (typeof doc.Save !== "function") {
+      return { ok: false, error: "当前宿主不支持自动保存", host, docPath };
+    }
+    try {
+      await doc.Save();
+      return { ok: true, host, docPath };
+    } catch (e) {
+      return { ok: false, error: `自动保存失败：${e?.message || e}`, host, docPath };
     }
   }
 
@@ -510,12 +534,135 @@
     return { ok: true, host, hasPath: true, isDirty: false, docPath, hint: "" };
   }
 
+  function isDraftPath(docPath) {
+    if (!docPath) return false;
+    const norm = String(docPath).replace(/\\/g, "/");
+    return norm.includes("/.lingxi-ai/drafts/");
+  }
+
+  function trySaveDocAs(doc, host, targetPath) {
+    if (!doc || !targetPath) return { ok: false, error: "缺少文档对象或目标路径" };
+    const attempts = host === "wps"
+      ? [() => doc.SaveAs2(targetPath), () => doc.SaveAs(targetPath)]
+      : [() => doc.SaveAs(targetPath)];
+    let lastErr = null;
+    for (const run of attempts) {
+      try {
+        run();
+        return { ok: true };
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    return { ok: false, error: lastErr?.message || String(lastErr || "SaveAs 调用失败") };
+  }
+
+  let _draftSaveInFlight = null;
+  // 为新建未保存文档自动保存到临时草稿目录 ~/.lingxi-ai/drafts/；已落盘文档若有脏改动则静默保存一次。
+  async function ensureDraftSaved(reason = "auto") {
+    if (_draftSaveInFlight) return _draftSaveInFlight;
+    const job = (async () => {
+      const { doc, host } = getActiveDoc();
+      if (!doc || !host || !["wps", "wpp", "et"].includes(host)) {
+        return { ok: true, docPath: null, isDraft: false, autoSaved: false };
+      }
+      const existingPath = getCurrentDocPath();
+      if (existingPath) {
+        let savedAttr = null;
+        try { savedAttr = doc.Saved; } catch (e) { savedAttr = null; }
+        if (savedAttr === false) {
+          try { await saveActiveDocument(); } catch (e) {}
+        }
+        return { ok: true, docPath: existingPath, isDraft: isDraftPath(existingPath), autoSaved: false, reason };
+      }
+      let docName = "";
+      try { docName = String(doc.Name || ""); } catch (e) { docName = ""; }
+      let prep = null;
+      try {
+        const resp = await fetch(`${proxyBase()}/drafts/prepare`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ host, name: docName })
+        });
+        if (resp.ok) prep = await resp.json();
+      } catch (e) {
+        return { ok: false, error: `无法准备草稿目录：${e?.message || e}` };
+      }
+      const targetPath = prep?.path;
+      if (!targetPath) {
+        return { ok: false, error: prep?.error || "未能分配临时草稿路径" };
+      }
+      const saveRes = trySaveDocAs(doc, host, targetPath);
+      if (!saveRes.ok) {
+        return { ok: false, error: `自动保存草稿失败：${saveRes.error}` };
+      }
+      const confirmedPath = getCurrentDocPath() || targetPath;
+      return {
+        ok: true,
+        docPath: confirmedPath,
+        isDraft: isDraftPath(confirmedPath),
+        autoSaved: true,
+        reason
+      };
+    })();
+    _draftSaveInFlight = job;
+    try {
+      return await job;
+    } finally {
+      _draftSaveInFlight = null;
+    }
+  }
+
+  // 打开 WPS 原生「另存为」对话框，方便用户把临时草稿正式保存。
+  function triggerSaveAsDialog() {
+    const { app, doc, host } = getActiveDoc();
+    if (!app || !doc) return { ok: false, error: "未检测到活动文档" };
+    try {
+      // Word: wdDialogFileSaveAs = 84
+      if (host === "wps" && app.Dialogs?.Item) {
+        const dlg = app.Dialogs.Item(84);
+        if (dlg && typeof dlg.Show === "function") {
+          dlg.Show();
+          return { ok: true, docPath: getCurrentDocPath() };
+        }
+      }
+      // ET: xlDialogSaveAs = 5
+      if (host === "et" && app.Dialogs?.Item) {
+        const dlg = app.Dialogs.Item(5);
+        if (dlg && typeof dlg.Show === "function") {
+          dlg.Show();
+          return { ok: true, docPath: getCurrentDocPath() };
+        }
+      }
+      // 通用兜底：FileDialog(msoFileDialogSaveAs = 2)
+      if (typeof app.FileDialog === "function") {
+        const fd = app.FileDialog(2);
+        if (fd && typeof fd.Show === "function" && fd.Show()) {
+          const selected = fd.SelectedItems?.Item ? fd.SelectedItems.Item(1) : "";
+          if (selected) {
+            const res = trySaveDocAs(doc, host, String(selected));
+            if (res.ok) return { ok: true, docPath: getCurrentDocPath() || String(selected) };
+            return res;
+          }
+        }
+        return { ok: false, cancelled: true };
+      }
+    } catch (e) {
+      return { ok: false, error: e?.message || String(e) };
+    }
+    return { ok: false, error: "当前宿主暂不支持直接唤起另存为窗口，请按 ⌘+Shift+S / Ctrl+Shift+S 手动另存。" };
+  }
+
   global.WpsAiBackup = {
     captureCurrentDoc,
+    saveActiveDocument,
     endUndoGroup,
     restoreFromBackup,
     getCurrentDocPath,
     getCurrentDocSaveState,
+    isDraftPath,
+    ensureDraftSaved,
+    triggerSaveAsDialog,
     listBackups,
     // 文档身份（跨重命名 / Save As / 跨机同步稳定）
     readDocId,

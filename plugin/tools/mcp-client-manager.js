@@ -284,7 +284,10 @@ class McpClientManager {
     for (const cfg of clients || []) {
       if (!cfg.enabled) continue;
       const existing = this._conns.get(cfg.id);
-      if (existing && existing.fp === fingerprint(cfg) && existing.client.connected) continue; // 无变化
+      if (existing && existing.fp === fingerprint(cfg) && existing.client.connected) {
+        existing.cfg = cfg;
+        continue;
+      }
       if (existing) { try { existing.client.close(); } catch (e) {} this._conns.delete(cfg.id); }
       await this._connectOne(cfg);
     }

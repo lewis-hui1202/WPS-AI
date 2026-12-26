@@ -53,17 +53,45 @@
     return n;
   }
 
+  // 常见模型的上下文窗口（token）。不在表里的按 64k 估，宁可早压。
+  const CONTEXT_WINDOWS = [
+    [/deepseek-v4|deepseek-flash|deepseek-chat|deepseek-reasoner/, 128000],
+    [/gpt-4o|gpt-4\.1|gpt-5|o[134]-|o[134]$/, 128000],
+    [/claude-(opus|sonnet|haiku)-[45]|claude-[45]/, 200000],
+    [/gemini-(1\.5|2)/, 1000000],
+    [/qwen.*32k|qwen2\.5-(7b|14b)/, 32768],
+    [/qwen/, 128000],
+    [/glm-4/, 128000],
+    [/kimi|moonshot/, 128000]
+  ];
+
+  function contextWindow(modelId) {
+    const s = String(modelId || "").toLowerCase();
+    for (const [re, n] of CONTEXT_WINDOWS) if (re.test(s)) return n;
+    return 64000;
+  }
+
   // 是否需要压缩：需要则返回 { start, end, budget }（把 history[start, end) 并入摘要），否则 null。
   // budget 为当前分档（level/keepRecent/summaryLimit），调用方用 budget.summaryLimit 截摘要。
-  function plan(history, comp) {
+  // promptTokens 是上一轮 usage.prompt_tokens：超过窗口约七成直接压，不再等条数和字符。
+  function plan(history, comp, { promptTokens = 0, modelId = "" } = {}) {
     const list = Array.isArray(history) ? history : [];
     const upTo = Math.max(0, (comp && comp.upTo) | 0);
     const budget = budgetFor(list);
     const pendingCount = list.length - upTo;
-    if (pendingCount <= budget.triggerMsgs && estimateChars(list.slice(upTo)) <= budget.triggerChars) return null;
-    const end = list.length - budget.keepRecent;
+    const overTokenBudget = promptTokens > 0 && promptTokens >= Math.floor(contextWindow(modelId) * 0.7);
+    if (!overTokenBudget && pendingCount <= budget.triggerMsgs && estimateChars(list.slice(upTo)) <= budget.triggerChars) return null;
+    // 超窗口时最近几条本身就是超限的来源，留 4 条原文，其余压掉。
+    const keep = overTokenBudget ? Math.min(4, budget.keepRecent) : budget.keepRecent;
+    const end = list.length - keep;
     if (end <= upTo) return null; // 触发了但可压缩区间为空（消息都在"最近"窗口内）
     return { start: upTo, end, budget };
+  }
+
+  // 服务端回的上下文超限。压缩后可以重试这一轮，别的 400 不行。
+  function isContextOverflow(error) {
+    const msg = String(error?.message || error || "");
+    return /context[_ ]length|maximum context|context window|too many tokens|max(?:imum)?[_ ]tokens|reduce the length|prompt is too long|上下文.{0,6}(超|过长|超出)|超出.{0,8}(上下文|长度|token)/i.test(msg);
   }
 
   // 生成摘要请求消息（发给聊天模型，非流式即可）
@@ -96,6 +124,8 @@
   global.WpsAiChatCompress = {
     plan,
     budgetFor,
+    contextWindow,
+    isContextOverflow,
     textOf,
     estimateChars,
     buildSummaryMessages,

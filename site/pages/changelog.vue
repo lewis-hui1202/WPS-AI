@@ -26,44 +26,55 @@ useSeoMeta({
 })
 
 const changelog = computed(() => messageObjectList<ChangelogRelease>('changelog.releases'))
+
+const sectionIcon = (type: string) => {
+  if (type === 'features') return 'sparkles'
+  if (type === 'fixes') return 'bug'
+  return 'tool'
+}
 </script>
 
 <template>
-  <div class="container changelog-wrap">
-    <div class="hero-text" style="text-align: center; margin-bottom: 64px;">
-      <div class="badge">
-        <Icon name="clock" :size="14" /> {{ $t('changelog.badge') }}
-      </div>
-      <h1 style="font-size: 32px; margin-bottom: 16px;">{{ $t('changelog.h1') }}</h1>
-      <p class="lead" style="max-width: 600px; margin: 0 auto;">{{ $t('changelog.lead') }}</p>
+  <section class="sub-hero sub-hero-center">
+    <div class="container">
+      <h1>{{ $t('changelog.h1') }}</h1>
+      <p class="lead">{{ $t('changelog.lead') }}</p>
     </div>
+  </section>
 
+  <div class="container changelog-wrap">
     <div class="timeline">
       <div v-for="release in changelog" :key="release.version" class="release">
         <div class="version-dot"></div>
         <div class="release-head">
           <h2>v{{ release.version }}</h2>
-          <span v-if="release.tag === 'latest'" class="ver-tag latest">{{ $t('changelog.latest') }}</span>
-          <span v-if="release.tag === 'beta'" class="ver-tag beta">{{ $t('changelog.beta') }}</span>
-          <span class="muted" style="margin-left: auto;">{{ release.date }}</span>
+          <span v-if="release.tag === 'latest'" class="ver-status">{{ $t('changelog.latest') }}</span>
+          <span v-if="release.tag === 'beta'" class="ver-status beta">{{ $t('changelog.beta') }}</span>
+          <span class="release-date">{{ release.date }}</span>
         </div>
         <p class="release-summary">{{ release.summary }}</p>
 
         <div v-if="release.rename_fixes?.length" class="release-section">
-          <h3>{{ $t('changelog.sections.fixes') }}</h3>
+          <h3 class="release-sec-head">
+            <span class="sec-ico fixes"><Icon name="bug" :size="14" /></span>
+            <span>{{ $t('changelog.sections.fixes') }}</span>
+          </h3>
           <ul>
             <li v-for="(item, idx) in release.rename_fixes" :key="`rename-fix-${idx}`">
-              <Icon name="check" :size="14" />
+              <Icon name="check" :size="14" class="item-ico fixes" />
               <span>{{ item }}</span>
             </li>
           </ul>
         </div>
 
         <div v-for="(sec, sIdx) in release.sections" :key="sIdx" class="release-section">
-          <h3>{{ $t('changelog.sections.' + sec.type) }}</h3>
+          <h3 class="release-sec-head">
+            <span class="sec-ico" :class="sec.type"><Icon :name="sectionIcon(sec.type)" :size="14" /></span>
+            <span>{{ $t('changelog.sections.' + sec.type) }}</span>
+          </h3>
           <ul>
             <li v-for="(item, idx) in sec.items" :key="idx">
-              <Icon name="check" :size="14" />
+              <Icon :name="sec.type === 'chores' ? 'chevron-right' : 'check'" :size="14" class="item-ico" :class="sec.type" />
               <span>{{ item }}</span>
             </li>
           </ul>

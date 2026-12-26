@@ -283,14 +283,26 @@ async function searchImages(query, limit, options = {}) {
   const q = providerQuery(query, site);
   let source = "duckduckgo";
   let results = [];
+  let ddgFailed = false;
   try {
     results = await searchDuckDuckGoImages(q, limit, options);
   } catch (searchErr) {
     if (!shouldUseImageSearchFallback(searchErr)) throw searchErr;
-    source = "bing";
-    results = await searchBingImages(q, limit, options);
+    ddgFailed = true;
   }
   if (site) results = filterResultsBySite(results, site);
+
+  // DuckDuckGo 经常返回 200 + 空数组 []（不抛错），也必须回退到 Bing；
+  // 如果用户指定了 site，对 Bing 结果同样做同站点过滤。
+  if (ddgFailed || !results.length) {
+    const bingSource = "bing";
+    const bingRaw = await searchBingImages(q, limit, options);
+    const bingResults = site ? filterResultsBySite(bingRaw, site) : bingRaw;
+    if (bingResults.length || ddgFailed) {
+      source = bingSource;
+      results = bingResults;
+    }
+  }
   return { results: results.slice(0, limit), source, site };
 }
 

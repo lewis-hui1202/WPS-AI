@@ -55,14 +55,29 @@
   // 修 Critical 1：4 个宿主（wps/et/wpp/pdf）共用同一 SQLite。把"读-合并-写"放服务端原子完成，
   // 前端交给 WpsAiStore.mergeList（sqlite → POST /kv/merge-list；降级 → 本地客户端合并 + setItem），
   // 避免同时打开的宿主互相冲掉对方的历史条目。fire-and-forget：服务端合并原子，安全。
+  // 回包对应的是发出请求那一刻的快照，可能比本地现状旧：按 id 合回当前内存，同 id 留 ts 新的，
+  // 绝不直接 entries = arr（否则慢回包会把刚写入的历史改回旧值，同 conversations 的丢更新）。
+  function mergeByIdNewerWins(baseArr, incomingArr) {
+    const byId = new Map();
+    for (const it of (Array.isArray(baseArr) ? baseArr : [])) {
+      if (it && it.id != null) byId.set(it.id, it);
+    }
+    for (const it of (Array.isArray(incomingArr) ? incomingArr : [])) {
+      if (!it || it.id == null) continue;
+      const prev = byId.get(it.id);
+      if (!prev) { byId.set(it.id, it); continue; }
+      if ((Number(it.ts) || 0) > (Number(prev.ts) || 0)) byId.set(it.id, it);
+    }
+    return Array.from(byId.values());
+  }
+
   function persist() {
     let p;
     try { p = global.WpsAiStore.mergeList(STORAGE_KEY, entries, "id", "ts"); } catch (e) { return; }
     Promise.resolve(p).then((arr) => {
       if (Array.isArray(arr)) {
-        const capped = capEntries(arr);
-        entries = capped;
-        if (capped.length !== arr.length) persistExact();
+        entries = capEntries(mergeByIdNewerWins(entries, arr));
+        if (entries.length !== arr.length) persistExact();
         notify();
       }
     }).catch((e) => {
@@ -374,18 +389,52 @@
     et_apply_style: "应用表格样式",
     et_autofit_columns: "自动调整列宽",
     et_autofit_rows: "自动调整行高",
+    et_beautify_range: "智能美化表格",
+    et_batch_format_ranges: "批量设置区域格式",
+    et_batch_write_ranges: "批量写入数据",
+    et_batch_add_comments: "批量添加单元格批注",
+    et_batch_set_formulas: "批量设置公式",
+    et_batch_clear: "批量清空区域",
+    et_read_multiple_ranges: "批量读取区域",
     et_clear_range: "清空单元格区域",
     et_set_formula: "设置公式",
     et_insert_image: "插入图片",
     // 文字
     wps_replace_selection: "替换选区内容",
+    wps_replace_paragraph: "替换段落内容",
     wps_insert_text: "插入文字",
+    wps_insert_table: "插入表格",
+    wps_format_table: "表格排版",
+    wps_beautify_table: "AI 表格美化",
+    wps_batch_format_paragraphs: "批量排版段落",
+    wps_batch_replace: "批量查找替换",
+    wps_batch_add_comments: "批量添加批注",
+    wps_batch_format_tables: "批量排版表格",
+    wps_batch_delete_paragraphs: "批量删除段落",
+    wps_batch_apply_style_by_pattern: "按正则设标题样式",
+    wps_batch_add_bookmarks: "批量添加书签",
+    wps_rebuild_toc: "一键重建目录",
     wps_insert_image: "插入图片",
     wps_apply_paragraph_style: "应用段落样式",
     wps_insert_paragraph: "插入段落",
     wps_remove_paragraph: "删除段落",
+    // 演示
+    wpp_batch_set_notes: "批量设置演讲备注",
+    wpp_batch_replace_text: "跨页批量替换文字",
+    wpp_batch_set_transitions: "批量设置翻页切换",
+    wpp_batch_format_shapes: "批量统一形状样式",
+    wpp_batch_add_slides: "批量插入幻灯片",
+    wpp_batch_set_background: "批量设置背景色",
+    wpp_batch_add_animations: "批量添加动画",
+    wpp_read_multiple_slides: "批量读取幻灯片",
+    // PDF
+    pdf_search_text: "搜索 PDF 内容",
+    pdf_extract_tables: "提取 PDF 表格",
+    pdf_summarize_pages: "生成 PDF 分页摘要",
     // 通用
     generate_image: "生成图片",
+    edit_image: "编辑图片",
+    ask_user_questions: "等待你确认",
     use_skill: "调用技能",
     save_skill: "保存 / 优化技能"
   };
@@ -406,7 +455,7 @@
     const readonly = new Set([
       "wpp_list_slides", "wpp_read_slide", "wpp_get_notes",
       "wpp_get_presentation_info", "wpp_get_style_preset",
-      "query_materials", "web_fetch", "web_image_search", "generate_image",
+      "query_materials", "web_fetch", "web_image_search", "generate_image", "edit_image",
       "reveal_location", // 只定位/滚动/高亮，不改文档——不进 history、不触发"先存盘"拦截
       "use_skill", // 只加载技能指引文本给 AI，不改文档
       "save_skill", // 沉淀/优化技能到本地技能库，不改文档
@@ -416,7 +465,10 @@
       "wps_save_as", "et_save_as", "wpp_save_as",
       "wps_print", "et_print", "wpp_print",
       "wps_doc_properties", "et_doc_properties", "wpp_doc_properties",
-      "wps_set_view", "et_set_view", "wpp_set_view" // 只调缩放/定位，不改文档
+      "wps_set_view", "et_set_view", "wpp_set_view", // 只调缩放/定位，不改文档
+      "ask_user_questions", // 只弹确认卡片等用户作答，不改文档
+      "tool_search", // 只查工具注册表取回用法，不改文档
+      "wps_sample_document_formatting" // 只采样文档格式，不改文档
     ]);
     if (readonly.has(toolName)) return false;
     // 其余默认为修改型

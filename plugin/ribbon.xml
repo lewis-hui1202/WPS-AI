@@ -5,43 +5,67 @@
       <tab id="wpsAiTab" label="文小舟" getLabel="GetLabel_tab_wpsAiTab" 	insertBeforeMso="TabHome">
         <group id="lingxiCore" label="文小舟" getLabel="GetLabel_group_lingxiCore">
           <button id="openWpsAiPane" label="打开文小舟" getLabel="GetLabel_openWpsAiPane" size="large" image="images/ai.png" onAction="OnAction_openWpsAiPane" getImage="GetImage_openWpsAiPane" getVisible="OnGetVisible" getEnabled="OnGetEnabled"/>
+          <button id="quick.wps.suggest" label="智能推荐操作" getLabel="GetLabel_quick_wps_suggest" size="normal" image="images/icons/wand.png" onAction="OnAction_quick_wps_suggest" getImage="GetImage_quick_wps_suggest" screentip="智能推荐操作" supertip="读取当前文档，推荐几条可以直接执行的操作。" getEnabled="OnGetEnabled"/>
         </group>
         <group id="lingxi_wps_writing" label="写作" getLabel="GetLabel_group_lingxi_wps_writing">
-          <button id="quick.wps.helpWrite" label="帮我写" getLabel="GetLabel_quick_wps_helpWrite" size="normal" image="images/icons/writing.png" onAction="OnAction_quick_wps_helpWrite" getImage="GetImage_quick_wps_helpWrite" getEnabled="OnGetEnabled"/>
-          <button id="quick.wps.continue" label="续写" getLabel="GetLabel_quick_wps_continue" size="normal" image="images/icons/writing.png" onAction="OnAction_quick_wps_continue" getImage="GetImage_quick_wps_continue" getEnabled="OnGetEnabled"/>
-          <button id="quick.wps.expand" label="扩写" getLabel="GetLabel_quick_wps_expand" size="normal" image="images/icons/writing.png" onAction="OnAction_quick_wps_expand" getImage="GetImage_quick_wps_expand" getEnabled="OnGetEnabled"/>
-          <button id="quick.wps.shrink" label="缩写" getLabel="GetLabel_quick_wps_shrink" size="normal" image="images/icons/writing.png" onAction="OnAction_quick_wps_shrink" getImage="GetImage_quick_wps_shrink" getEnabled="OnGetEnabled"/>
-          <button id="quick.wps.rewrite" label="重写" getLabel="GetLabel_quick_wps_rewrite" size="normal" image="images/icons/writing.png" onAction="OnAction_quick_wps_rewrite" getImage="GetImage_quick_wps_rewrite" getEnabled="OnGetEnabled"/>
+          <button id="quick.wps.helpWrite" label="帮我写" getLabel="GetLabel_quick_wps_helpWrite" size="large" image="images/icons/writing.png" onAction="OnAction_quick_wps_helpWrite" getImage="GetImage_quick_wps_helpWrite" screentip="帮我写" supertip="点击后在输入框预填模板：写明主题，AI 会写好并插入光标处。" getEnabled="OnGetEnabled"/>
+          <button id="quick.wps.continue" label="续写" getLabel="GetLabel_quick_wps_continue" size="normal" image="images/icons/edit.png" onAction="OnAction_quick_wps_continue" getImage="GetImage_quick_wps_continue" screentip="续写" supertip="读取全文，顺着结尾的语气继续写 1-2 段并插入光标处。" getEnabled="OnGetEnabled"/>
+          <button id="quick.wps.expand" label="扩写" getLabel="GetLabel_quick_wps_expand" size="normal" image="images/icons/document.png" onAction="OnAction_quick_wps_expand" getImage="GetImage_quick_wps_expand" screentip="扩写" supertip="把选中的内容展开，补充原因和逻辑，预览确认后再替换。" getEnabled="OnGetEnabled"/>
+          <button id="quick.wps.shrink" label="缩写" getLabel="GetLabel_quick_wps_shrink" size="normal" image="images/icons/scrub.png" onAction="OnAction_quick_wps_shrink" getImage="GetImage_quick_wps_shrink" screentip="缩写" supertip="把选区压缩到一半左右，保留关键信息，预览确认后再替换。" getEnabled="OnGetEnabled"/>
         </group>
-        <group id="lingxi_wps_polish" label="润色" getLabel="GetLabel_group_lingxi_wps_polish">
-          <button id="quick.wps.polish" label="快速润色" getLabel="GetLabel_quick_wps_polish" size="normal" image="images/icons/polish.png" onAction="OnAction_quick_wps_polish" getImage="GetImage_quick_wps_polish" getEnabled="OnGetEnabled"/>
-          <button id="quick.wps.optimize" label="优化" getLabel="GetLabel_quick_wps_optimize" size="normal" image="images/icons/polish.png" onAction="OnAction_quick_wps_optimize" getImage="GetImage_quick_wps_optimize" getEnabled="OnGetEnabled"/>
-          <button id="quick.wps.polishFormal" label="更正式" getLabel="GetLabel_quick_wps_polishFormal" size="normal" image="images/icons/polish.png" onAction="OnAction_quick_wps_polishFormal" getImage="GetImage_quick_wps_polishFormal" getEnabled="OnGetEnabled"/>
-          <button id="quick.wps.polishAcademic" label="更学术" getLabel="GetLabel_quick_wps_polishAcademic" size="normal" image="images/icons/polish.png" onAction="OnAction_quick_wps_polishAcademic" getImage="GetImage_quick_wps_polishAcademic" getEnabled="OnGetEnabled"/>
-          <button id="quick.wps.polishGov" label="党政风" getLabel="GetLabel_quick_wps_polishGov" size="normal" image="images/icons/polish.png" onAction="OnAction_quick_wps_polishGov" getImage="GetImage_quick_wps_polishGov" getEnabled="OnGetEnabled"/>
-          <button id="quick.wps.polishLively" label="更活泼" getLabel="GetLabel_quick_wps_polishLively" size="normal" image="images/icons/polish.png" onAction="OnAction_quick_wps_polishLively" getImage="GetImage_quick_wps_polishLively" getEnabled="OnGetEnabled"/>
-          <button id="quick.wps.polishCasual" label="口语化" getLabel="GetLabel_quick_wps_polishCasual" size="normal" image="images/icons/polish.png" onAction="OnAction_quick_wps_polishCasual" getImage="GetImage_quick_wps_polishCasual" getEnabled="OnGetEnabled"/>
-          <button id="quick.wps.polishAll" label="全文润色" getLabel="GetLabel_quick_wps_polishAll" size="normal" image="images/icons/polish.png" onAction="OnAction_quick_wps_polishAll" getImage="GetImage_quick_wps_polishAll" getEnabled="OnGetEnabled"/>
-        </group>
-        <group id="lingxi_wps_translate" label="翻译" getLabel="GetLabel_group_lingxi_wps_translate">
-          <button id="quick.wps.translate" label="翻译选中" getLabel="GetLabel_quick_wps_translate" size="normal" image="images/icons/translate.png" onAction="OnAction_quick_wps_translate" getImage="GetImage_quick_wps_translate" getEnabled="OnGetEnabled"/>
+        <group id="lingxi_wps_polish" label="润色与翻译" getLabel="GetLabel_group_lingxi_wps_polish">
+          <button id="quick.wps.polish" label="快速润色" getLabel="GetLabel_quick_wps_polish" size="large" image="images/icons/polish.png" onAction="OnAction_quick_wps_polish" getImage="GetImage_quick_wps_polish" screentip="快速润色" supertip="润色选区：更通顺、更专业、更书面，保持原意，预览确认后再替换。" getEnabled="OnGetEnabled"/>
+          <menu id="menu.wps.rewriteStyles" label="改写风格" getLabel="GetLabel_menu_wps_rewriteStyles" size="normal" image="images/icons/wand.png" screentip="改写风格" supertip="按重写、优化、正式、学术、党政风、活泼或口语化风格改写选区。" getEnabled="OnGetEnabled">
+            <button id="quick.wps.rewrite" label="重写" getLabel="GetLabel_quick_wps_rewrite" image="images/icons/edit.png" onAction="OnAction_quick_wps_rewrite" getImage="GetImage_quick_wps_rewrite" screentip="重写" supertip="换一种角度或句式重写选区，保持原意，预览确认后再替换。" getEnabled="OnGetEnabled"/>
+            <button id="quick.wps.optimize" label="优化" getLabel="GetLabel_quick_wps_optimize" image="images/icons/wand.png" onAction="OnAction_quick_wps_optimize" getImage="GetImage_quick_wps_optimize" screentip="优化" supertip="对选区做整体优化，预览对比确认后再替换。" getEnabled="OnGetEnabled"/>
+            <button id="quick.wps.polishFormal" label="更正式" getLabel="GetLabel_quick_wps_polishFormal" image="images/icons/document.png" onAction="OnAction_quick_wps_polishFormal" getImage="GetImage_quick_wps_polishFormal" screentip="更正式" supertip="把选区改写成更正式的书面语，去除口语词。" getEnabled="OnGetEnabled"/>
+            <button id="quick.wps.polishAcademic" label="更学术" getLabel="GetLabel_quick_wps_polishAcademic" image="images/icons/writing.png" onAction="OnAction_quick_wps_polishAcademic" getImage="GetImage_quick_wps_polishAcademic" screentip="更学术" supertip="把选区改写成准确、客观的学术表达，保留原意和引用。" getEnabled="OnGetEnabled"/>
+            <button id="quick.wps.polishGov" label="党政风" getLabel="GetLabel_quick_wps_polishGov" image="images/icons/palette.png" onAction="OnAction_quick_wps_polishGov" getImage="GetImage_quick_wps_polishGov" screentip="党政风" supertip="把选区改写成规范、简洁的公文表达。" getEnabled="OnGetEnabled"/>
+            <button id="quick.wps.polishLively" label="更活泼" getLabel="GetLabel_quick_wps_polishLively" image="images/icons/brush.png" onAction="OnAction_quick_wps_polishLively" getImage="GetImage_quick_wps_polishLively" screentip="更活泼" supertip="把选区改写成轻松自然、贴近读者的表达。" getEnabled="OnGetEnabled"/>
+            <button id="quick.wps.polishCasual" label="口语化" getLabel="GetLabel_quick_wps_polishCasual" image="images/icons/scrub.png" onAction="OnAction_quick_wps_polishCasual" getImage="GetImage_quick_wps_polishCasual" screentip="口语化" supertip="把选区改写成自然口语化的表达。" getEnabled="OnGetEnabled"/>
+          </menu>
+          <button id="quick.wps.translate" label="翻译选中" getLabel="GetLabel_quick_wps_translate" size="normal" image="images/icons/translate.png" onAction="OnAction_quick_wps_translate" getImage="GetImage_quick_wps_translate" screentip="翻译选中" supertip="把选中的内容翻译成目标语言，预览确认后再替换。" getEnabled="OnGetEnabled"/>
         </group>
         <group id="lingxi_wps_document" label="文档" getLabel="GetLabel_group_lingxi_wps_document">
-          <button id="quick.wps.summary" label="全文总结" getLabel="GetLabel_quick_wps_summary" size="normal" image="images/icons/document.png" onAction="OnAction_quick_wps_summary" getImage="GetImage_quick_wps_summary" getEnabled="OnGetEnabled"/>
-          <button id="quick.wps.mindmap" label="文档脑图" getLabel="GetLabel_quick_wps_mindmap" size="normal" image="images/icons/document.png" onAction="OnAction_quick_wps_mindmap" getImage="GetImage_quick_wps_mindmap" getEnabled="OnGetEnabled"/>
-          <button id="quick.wps.format" label="AI 排版" getLabel="GetLabel_quick_wps_format" size="normal" image="images/icons/document.png" onAction="OnAction_quick_wps_format" getImage="GetImage_quick_wps_format" getEnabled="OnGetEnabled"/>
-          <button id="quick.wps.proofread" label="批注校对" getLabel="GetLabel_quick_wps_proofread" size="normal" image="images/icons/document.png" onAction="OnAction_quick_wps_proofread" getImage="GetImage_quick_wps_proofread" getEnabled="OnGetEnabled"/>
-          <button id="quick.wps.compliance" label="合规检查" getLabel="GetLabel_quick_wps_compliance" size="normal" image="images/icons/document.png" onAction="OnAction_quick_wps_compliance" getImage="GetImage_quick_wps_compliance" getEnabled="OnGetEnabled"/>
-          <button id="quick.wps.qa" label="文档问答" getLabel="GetLabel_quick_wps_qa" size="normal" image="images/icons/document.png" onAction="OnAction_quick_wps_qa" getImage="GetImage_quick_wps_qa" getEnabled="OnGetEnabled"/>
+          <button id="quick.wps.polishAll" label="全文润色" getLabel="GetLabel_quick_wps_polishAll" size="normal" image="images/icons/polish.png" onAction="OnAction_quick_wps_polishAll" getImage="GetImage_quick_wps_polishAll" screentip="全文润色" supertip="对整篇文档做整体润色：结构、事实不变，语言更通顺统一。" getEnabled="OnGetEnabled"/>
+          <button id="quick.wps.format" label="AI 排版" getLabel="GetLabel_quick_wps_format" size="large" image="images/icons/palette.png" onAction="OnAction_quick_wps_format" getImage="GetImage_quick_wps_format" screentip="AI 排版" supertip="读取全文并生成富文本排版方案，预览确认后替换全文。" getEnabled="OnGetEnabled"/>
+          <button id="quick.wps.proofread" label="批注校对" getLabel="GetLabel_quick_wps_proofread" size="normal" image="images/icons/check.png" onAction="OnAction_quick_wps_proofread" getImage="GetImage_quick_wps_proofread" screentip="批注校对" supertip="对全文做批注式校对：错别字、语病、标点、逻辑问题直接标成 Word 批注。" getEnabled="OnGetEnabled"/>
+          <button id="quick.wps.compliance" label="合规检查" getLabel="GetLabel_quick_wps_compliance" size="normal" image="images/icons/document.png" onAction="OnAction_quick_wps_compliance" getImage="GetImage_quick_wps_compliance" screentip="合规检查" supertip="按检查清单核查全文，命中问题以批注标注并分级。" getEnabled="OnGetEnabled"/>
+          <menu id="menu.wps.docTools" label="文档工具" getLabel="GetLabel_menu_wps_docTools" size="normal" image="images/icons/wand.png" screentip="文档工具" supertip="目录、页眉页脚、水印、修订处理、批注汇总与导出 PDF。" getEnabled="OnGetEnabled">
+            <button id="quick.wps.genToc" label="生成/更新目录" getLabel="GetLabel_quick_wps_genToc" image="images/icons/slides.png" onAction="OnAction_quick_wps_genToc" getImage="GetImage_quick_wps_genToc" screentip="生成/更新目录" supertip="基于文档标题样式在开头生成目录，或刷新已有目录页码。" getEnabled="OnGetEnabled"/>
+            <button id="quick.wps.headerFooter" label="页眉页脚" getLabel="GetLabel_quick_wps_headerFooter" image="images/icons/writing.png" onAction="OnAction_quick_wps_headerFooter" getImage="GetImage_quick_wps_headerFooter" screentip="页眉页脚" supertip="一键设置文档页眉文字与页脚页码。" getEnabled="OnGetEnabled"/>
+            <button id="quick.wps.watermark" label="添加水印" getLabel="GetLabel_quick_wps_watermark" image="images/icons/brush.png" onAction="OnAction_quick_wps_watermark" getImage="GetImage_quick_wps_watermark" screentip="添加水印" supertip="为文档添加「内部资料 / 机密 / 草稿」等斜向水印。" getEnabled="OnGetEnabled"/>
+            <button id="quick.wps.revisionsSummary" label="修订处理" getLabel="GetLabel_quick_wps_revisionsSummary" image="images/icons/edit.png" onAction="OnAction_quick_wps_revisionsSummary" getImage="GetImage_quick_wps_revisionsSummary" screentip="修订处理" supertip="列出并汇总当前文档全部修订内容，方便统一审阅或处理。" getEnabled="OnGetEnabled"/>
+            <button id="quick.wps.commentsSummary" label="批注汇总" getLabel="GetLabel_quick_wps_commentsSummary" image="images/icons/table.png" onAction="OnAction_quick_wps_commentsSummary" getImage="GetImage_quick_wps_commentsSummary" screentip="批注汇总" supertip="汇总全文所有批注，按位置、作者与待办事项整理清单。" getEnabled="OnGetEnabled"/>
+            <button id="quick.wps.exportPdf" label="导出 PDF" getLabel="GetLabel_quick_wps_exportPdf" image="images/icons/wand.png" onAction="OnAction_quick_wps_exportPdf" getImage="GetImage_quick_wps_exportPdf" screentip="导出 PDF" supertip="将当前 Word 文档直接导出为同目录 PDF 文件。" getEnabled="OnGetEnabled"/>
+          </menu>
         </group>
-        <group id="lingxi_wps_image" label="图像" getLabel="GetLabel_group_lingxi_wps_image">
-          <button id="quick.wps.image" label="AI 生成图片" getLabel="GetLabel_quick_wps_image" size="normal" image="images/icons/image.png" onAction="OnAction_quick_wps_image" getImage="GetImage_quick_wps_image" getEnabled="OnGetEnabled"/>
-          <button id="quick.wps.materialLibrary" label="素材库" getLabel="GetLabel_quick_wps_materialLibrary" size="normal" image="images/icons/image.png" onAction="OnAction_quick_wps_materialLibrary" getImage="GetImage_quick_wps_materialLibrary" getEnabled="OnGetEnabled"/>
-        </group>
-        <group id="lingxi_wps_smart" label="智能" getLabel="GetLabel_group_lingxi_wps_smart">
-          <button id="quick.wps.suggest" label="智能推荐操作" getLabel="GetLabel_quick_wps_suggest" size="normal" image="images/icons/wand.png" onAction="OnAction_quick_wps_suggest" getImage="GetImage_quick_wps_suggest" getEnabled="OnGetEnabled"/>
+        <group id="lingxi_wps_insight" label="理解与配图" getLabel="GetLabel_group_lingxi_wps_insight">
+          <button id="quick.wps.summary" label="全文总结" getLabel="GetLabel_quick_wps_summary" size="large" image="images/icons/document.png" onAction="OnAction_quick_wps_summary" getImage="GetImage_quick_wps_summary" screentip="全文总结" supertip="通读全文，生成结构化摘要：主旨、要点、核心结论。" getEnabled="OnGetEnabled"/>
+          <button id="quick.wps.mindmap" label="文档脑图" getLabel="GetLabel_quick_wps_mindmap" size="normal" image="images/icons/slides.png" onAction="OnAction_quick_wps_mindmap" getImage="GetImage_quick_wps_mindmap" screentip="文档脑图" supertip="提炼全文，生成 markdown 大纲形式的脑图。" getEnabled="OnGetEnabled"/>
+          <button id="quick.wps.qa" label="文档问答" getLabel="GetLabel_quick_wps_qa" size="normal" image="images/icons/edit.png" onAction="OnAction_quick_wps_qa" getImage="GetImage_quick_wps_qa" screentip="文档问答" supertip="点击后在输入框预填问题模板：就当前文档提问，AI 基于全文回答。" getEnabled="OnGetEnabled"/>
+          <button id="quick.wps.image" label="AI 生成图片" getLabel="GetLabel_quick_wps_image" size="normal" image="images/icons/image.png" onAction="OnAction_quick_wps_image" getImage="GetImage_quick_wps_image" screentip="AI 生成图片" supertip="点击后在输入框预填模板：描述画面，AI 生成图片并插入光标处。" getEnabled="OnGetEnabled"/>
+          <button id="quick.wps.materialLibrary" label="素材库" getLabel="GetLabel_quick_wps_materialLibrary" size="normal" image="images/icons/palette.png" onAction="OnAction_quick_wps_materialLibrary" getImage="GetImage_quick_wps_materialLibrary" screentip="素材库" supertip="打开生图素材库，浏览、编辑并插入已生成的图片。" getEnabled="OnGetEnabled"/>
         </group>
       </tab>
     </tabs>
   </ribbon>
+  <contextMenus>
+    <contextMenu idMso="ContextMenuText">
+      <menuSeparator id="ctx.wps.sep"/>
+      <button id="ctx.wps.polish" label="文小舟·快速润色" getLabel="GetLabel_ctx_wps_polish" image="images/icons/polish.png" onAction="OnAction_quick_wps_polish" getImage="GetImage_quick_wps_polish"/>
+      <button id="ctx.wps.rewrite" label="文小舟·重写" getLabel="GetLabel_ctx_wps_rewrite" image="images/icons/edit.png" onAction="OnAction_quick_wps_rewrite" getImage="GetImage_quick_wps_rewrite"/>
+      <button id="ctx.wps.expand" label="文小舟·扩写" getLabel="GetLabel_ctx_wps_expand" image="images/icons/document.png" onAction="OnAction_quick_wps_expand" getImage="GetImage_quick_wps_expand"/>
+      <button id="ctx.wps.shrink" label="文小舟·缩写" getLabel="GetLabel_ctx_wps_shrink" image="images/icons/scrub.png" onAction="OnAction_quick_wps_shrink" getImage="GetImage_quick_wps_shrink"/>
+      <button id="ctx.wps.translate" label="文小舟·翻译选中" getLabel="GetLabel_ctx_wps_translate" image="images/icons/translate.png" onAction="OnAction_quick_wps_translate" getImage="GetImage_quick_wps_translate"/>
+      <menu id="ctx.wps.more" label="文小舟·更多改写">
+        <button id="ctx.wps.optimize" label="优化" getLabel="GetLabel_ctx_wps_optimize" image="images/icons/wand.png" onAction="OnAction_quick_wps_optimize" getImage="GetImage_quick_wps_optimize"/>
+        <button id="ctx.wps.polishFormal" label="更正式" getLabel="GetLabel_ctx_wps_polishFormal" image="images/icons/document.png" onAction="OnAction_quick_wps_polishFormal" getImage="GetImage_quick_wps_polishFormal"/>
+        <button id="ctx.wps.polishAcademic" label="更学术" getLabel="GetLabel_ctx_wps_polishAcademic" image="images/icons/writing.png" onAction="OnAction_quick_wps_polishAcademic" getImage="GetImage_quick_wps_polishAcademic"/>
+        <button id="ctx.wps.polishGov" label="党政风" getLabel="GetLabel_ctx_wps_polishGov" image="images/icons/palette.png" onAction="OnAction_quick_wps_polishGov" getImage="GetImage_quick_wps_polishGov"/>
+        <button id="ctx.wps.polishLively" label="更活泼" getLabel="GetLabel_ctx_wps_polishLively" image="images/icons/brush.png" onAction="OnAction_quick_wps_polishLively" getImage="GetImage_quick_wps_polishLively"/>
+        <button id="ctx.wps.polishCasual" label="口语化" getLabel="GetLabel_ctx_wps_polishCasual" image="images/icons/scrub.png" onAction="OnAction_quick_wps_polishCasual" getImage="GetImage_quick_wps_polishCasual"/>
+      </menu>
+    </contextMenu>
+  </contextMenus>
 </customUI>

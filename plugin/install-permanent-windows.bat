@@ -72,6 +72,7 @@ echo [2/5] 复制常驻服务脚本...
 if not exist "%TARGET%\tools" mkdir "%TARGET%\tools"
 copy /Y "%SRC_DIR%\tools\serve-permanent.js" "%TARGET%\tools\serve-permanent.js" >nul
 copy /Y "%SRC_DIR%\tools\proxy-server.js" "%TARGET%\tools\proxy-server.js" >nul
+copy /Y "%SRC_DIR%\tools\window-layout.js" "%TARGET%\tools\window-layout.js" >nul
 echo [OK] 服务脚本已就位
 
 REM --- 3. 写 publish.xml ---

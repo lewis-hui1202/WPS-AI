@@ -103,12 +103,17 @@
     if (Number.isFinite(size) && size >= 6 && size <= 72) out.size = size;
     if (typeof s.bold === "boolean") out.bold = s.bold;
     if (typeof s.italic === "boolean") out.italic = s.italic;
-    if (s.align === "center" || s.align === "right" || s.align === "left") out.align = s.align;
+    if (s.align === "center" || s.align === "right" || s.align === "left" || s.align === "justify") out.align = s.align;
     if (typeof s.pageBreakBefore === "boolean") out.pageBreakBefore = s.pageBreakBefore;
+    if (typeof s.color === "string" && /^#[0-9a-fA-F]{6}$/.test(s.color.trim())) out.color = s.color.trim().toUpperCase();
     const ls = Number(s.lineSpacing);
     if (Number.isFinite(ls) && ls >= 1 && ls <= 4) out.lineSpacing = ls;
     const ind = Number(s.firstLineIndentChars);
     if (Number.isFinite(ind) && ind >= 0 && ind <= 8) out.firstLineIndentChars = ind;
+    const sb = Number(s.spaceBefore);
+    if (Number.isFinite(sb) && sb >= 0 && sb <= 72) out.spaceBefore = sb;
+    const sa = Number(s.spaceAfter);
+    if (Number.isFinite(sa) && sa >= 0 && sa <= 72) out.spaceAfter = sa;
     return Object.keys(out).length ? out : null;
   }
 
@@ -145,8 +150,13 @@
     try { global.WpsAiStore?.setItem?.(STORE_KEY, JSON.stringify(list)); } catch (e) {}
   }
 
+  // AI 排版主题（16 套，js/table-themes/themes.js 提供；脚本未加载时为空数组）
+  function themeBuiltins() {
+    try { return global.WpsAiTableThemes?.getAll?.() || []; } catch (e) { return []; }
+  }
+
   function getAll() {
-    return BUILTINS.concat(loadCustom());
+    return BUILTINS.concat(themeBuiltins(), loadCustom());
   }
 
   function getById(id) {
@@ -154,11 +164,11 @@
     return getAll().find((t) => t.id === id) || null;
   }
 
-  // 保存自定义模板（同 id 覆盖）。内置 id 不可覆盖 —— 调用方应生成新 id。
+  // 保存自定义模板（同 id 覆盖）。内置模板 / 主题 id 不可覆盖 —— 调用方应生成新 id。
   function saveCustom(tpl) {
     const clean = sanitizeTemplate(tpl);
     if (!clean) return null;
-    if (BUILTINS.some((b) => b.id === clean.id)) return null;
+    if (BUILTINS.some((b) => b.id === clean.id) || themeBuiltins().some((b) => b.id === clean.id)) return null;
     const list = loadCustom().filter((t) => t.id !== clean.id);
     list.push(clean);
     persistCustom(list);
@@ -182,6 +192,51 @@
     const t = typeof tpl === "string" ? getById(tpl) : tpl;
     if (!t || !t.styles) return null;
     return t.styles;
+  }
+
+  // ---- 表格单元格主题样式（AI 排版时按「单元格标签」给表格设字体/字号/对齐） ----
+  // 主题模板自带 tableStyles（10 个单元格标签 → style）；普通模板（合同/公文/论文/通知/自定义）
+  // 没有显式表格样式时，从 title / heading1 / paragraph 派生一套（表头加粗居中、正文单倍行距）。
+  // 通用模板（styles=null）返回 null → 表格保持原样不动。
+  function deriveTableStyles(styles) {
+    if (!styles || typeof styles !== "object") return null;
+    const p = styles.paragraph || {};
+    const t = styles.title || {};
+    const h = styles.heading1 || styles.heading2 || {};
+    const body = {};
+    if (p.font) body.font = p.font;
+    if (Number.isFinite(p.size)) body.size = p.size;
+    if (p.color) body.color = p.color;
+    body.lineSpacing = 1;
+    body.firstLineIndentChars = 0;
+    const header = Object.assign({}, body, { bold: true, align: "center" });
+    const title = {};
+    if (h.font || t.font) title.font = h.font || t.font;
+    if (Number.isFinite(h.size)) title.size = h.size;
+    else if (Number.isFinite(p.size)) title.size = p.size + 1.5;
+    if (h.color || t.color) title.color = h.color || t.color;
+    title.bold = true;
+    title.align = "center";
+    return {
+      table_title: title,
+      table_section_header: Object.assign({}, header),
+      table_column_header: Object.assign({}, header),
+      table_row_header: Object.assign({}, header),
+      table_item_key: Object.assign({}, header),
+      table_item_value: Object.assign({}, body),
+      table_label: Object.assign({}, header),
+      table_body: Object.assign({}, body),
+      table_summary: Object.assign({}, header, { align: "right" }),
+      table_note: Object.assign({}, body, { align: "right" })
+    };
+  }
+
+  function resolveTableStyleMap(tpl) {
+    const t = typeof tpl === "string" ? getById(tpl) : tpl;
+    if (!t) return null;
+    if (t.tableStyles && typeof t.tableStyles === "object") return t.tableStyles;
+    if (t.theme) return null;
+    return deriveTableStyles(t.styles);
   }
 
   // ---- P1-1：中文章节自动编号 + 页面设置 ----
@@ -242,12 +297,13 @@
     return Object.keys(out).length ? out : null;
   }
 
-  // writer 替换路径的完整写入选项：样式 + 编号 + 页面设置
+  // writer 替换路径的完整写入选项：样式 + 表格单元格主题样式 + 编号 + 页面设置
   function resolveWriteOptions(tpl) {
     const t = typeof tpl === "string" ? getById(tpl) : tpl;
-    if (!t) return { styleMap: null, numbering: null, page: null };
+    if (!t) return { styleMap: null, tableStyleMap: null, numbering: null, page: null };
     return {
       styleMap: t.styles || null,
+      tableStyleMap: resolveTableStyleMap(t),
       numbering: (t.numbering && (t.numbering.h1 || t.numbering.h2)) ? t.numbering : null,
       page: sanitizePage(t.page)
     };
@@ -261,6 +317,7 @@
     deleteCustom,
     newCustomId,
     resolveStyleMap,
+    resolveTableStyleMap,
     resolveWriteOptions,
     applyHeadingNumbering,
     toZh,

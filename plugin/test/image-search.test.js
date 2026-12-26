@@ -45,10 +45,13 @@ test("图片搜索：解析 Bing 图片页的 iusc 元数据", () => {
   ]);
 });
 
-test("图片搜索：代理 DuckDuckGo 失败后有 Bing 兜底路径", () => {
+test("图片搜索：代理 DuckDuckGo 失败或返回空数组后均有 Bing 兜底路径", () => {
   const proxyJs = fs.readFileSync(path.join(__dirname, "../tools/proxy-server.js"), "utf8");
+  const searchJs = fs.readFileSync(path.join(__dirname, "../tools/image-search.js"), "utf8");
 
   assert.match(proxyJs, /searchImages\(/);
+  assert.match(searchJs, /if\s*\(ddgFailed\s*\|\|\s*!results\.length\)/);
+  assert.match(searchJs, /searchBingImages\(/);
 });
 
 test("图片搜索：从查询词或 URL 推断站点约束", () => {

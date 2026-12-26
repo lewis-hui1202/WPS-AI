@@ -27,23 +27,66 @@
   // 加固版 AddPicture：WPP 里 AddPicture 偶发返回 null（Interactive=false / 非法尺寸 / 瞬时 COM 抖动 /
   // 图片像素过大解不出位图）。先复位 Interactive、校验尺寸、重试一次，再兜底"原生尺寸插入后再设大小"。
   // 只增不减：首次成功就立刻返回，行为跟原来一致。
-  function safeAddPicture(pres, slideObj, filePath, left, top, width, height) {
+  function safeAddPicture(pres, slideObj, filePath, left, top, width, height, diagOut) {
     try { const app = pres && pres.Application; if (app && app.Interactive === false) app.Interactive = true; } catch (e) {}
     const ok = (n) => typeof n === "number" && isFinite(n);
     const L = ok(left) ? left : 0, T = ok(top) ? top : 0;
     const W = ok(width) && width > 0 ? width : -1;   // -1 = 原生尺寸
     const H = ok(height) && height > 0 ? height : -1;
-    const tryOnce = (w, h) => {
-      try { return slideObj.Shapes.AddPicture(filePath, MSO.FALSE, MSO.TRUE, L, T, w, h) || null; }
-      catch (e) { return null; }
+    const beforeCount = (() => { try { return Number(slideObj.Shapes?.Count); } catch (e) { return NaN; } })();
+    const countIncreased = () => {
+      if (!Number.isFinite(beforeCount)) return false;
+      try { return Number(slideObj.Shapes?.Count) > beforeCount; } catch (e) { return false; }
     };
-    let pic = tryOnce(W, H);
-    if (!pic) pic = tryOnce(W, H);                    // 重试一次（瞬时抖动）
-    if (!pic) {                                       // 兜底：先原生尺寸插入，再显式设大小（部分版本对显式尺寸会拒插）
-      pic = tryOnce(-1, -1);
-      if (pic) { try { if (W > 0) pic.Width = W; } catch (e) {} try { if (H > 0) pic.Height = H; } catch (e) {} }
+    const applySize = (pic) => {
+      if (!pic) return;
+      try { if (W > 0) pic.Width = W; } catch (e) {}
+      try { if (H > 0) pic.Height = H; } catch (e) {}
+    };
+    const fileUri = (typeof filePath === "string" && filePath.startsWith("/"))
+      ? "file://" + encodeURI(filePath)
+      : "";
+    const attempts = [
+      ["AddPicture(int,W,H)", () => slideObj.Shapes.AddPicture(filePath, MSO.FALSE, MSO.TRUE, L, T, W, H), false],
+      ["AddPicture(bool,W,H)", () => slideObj.Shapes.AddPicture(filePath, false, true, L, T, W, H), false],
+      ["AddPicture(int,-1,-1)", () => slideObj.Shapes.AddPicture(filePath, MSO.FALSE, MSO.TRUE, L, T, -1, -1), true],
+      ["AddPicture(bool,-1,-1)", () => slideObj.Shapes.AddPicture(filePath, false, true, L, T, -1, -1), true],
+      ["AddPicture(int,5arg)", () => slideObj.Shapes.AddPicture(filePath, MSO.FALSE, MSO.TRUE, L, T), true],
+      ["AddPicture(bool,5arg)", () => slideObj.Shapes.AddPicture(filePath, false, true, L, T), true]
+    ];
+    if (fileUri) {
+      attempts.push(
+        ["AddPicture(fileUri,int)", () => slideObj.Shapes.AddPicture(fileUri, MSO.FALSE, MSO.TRUE, L, T, W, H), false],
+        ["AddPicture(fileUri,bool)", () => slideObj.Shapes.AddPicture(fileUri, false, true, L, T, W, H), false]
+      );
     }
-    return pic;
+    if (slideObj.Shapes && slideObj.Shapes.AddPicture2) {
+      attempts.push(
+        ["AddPicture2(int)", () => slideObj.Shapes.AddPicture2(filePath, MSO.FALSE, MSO.TRUE, L, T, W, H), false],
+        ["AddPicture2(bool)", () => slideObj.Shapes.AddPicture2(filePath, false, true, L, T, W, H), false]
+      );
+    }
+    const errors = [];
+    for (const [label, run, needResize] of attempts) {
+      let pic = null;
+      try { pic = run() || null; } catch (e) { errors.push(`${label}: ${e?.message || e}`); pic = null; }
+      const inc = countIncreased();
+      const added = Number.isFinite(beforeCount) ? inc : !!pic;
+      if (added) {
+        if (!pic && Number.isFinite(beforeCount)) {
+          try { pic = slideObj.Shapes.Item(Number(slideObj.Shapes.Count)) || null; } catch (e) {}
+        }
+        if (needResize && (W > 0 || H > 0)) applySize(pic);
+        return pic || { _addedByCount: true };
+      }
+      if (pic && Number.isFinite(beforeCount) && !inc) {
+        errors.push(`${label}: returned shape but Shapes.Count unchanged (${beforeCount})`);
+      } else if (!pic) {
+        errors.push(`${label}: returned null`);
+      }
+    }
+    if (diagOut && typeof diagOut === "object") diagOut.errors = errors.slice(0, 6);
+    return null;
   }
 
   // 灵犀 PPT 设计宪法 — 集中定义在 registry.js（DESIGN_GUIDELINES），此处惰性读取。
@@ -555,19 +598,27 @@
     return null;
   }
 
+  function isSameShape(a, b) {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    try { if (a.Id != null && b.Id != null && a.Id === b.Id) return true; } catch (e) {}
+    try { if (a.Name && b.Name && a.Name === b.Name) return true; } catch (e) {}
+    return false;
+  }
+
   function findBodyShape(slide, excludeShape) {
     const shapes = slide.Shapes;
     const count = shapes?.Count || 0;
     for (let i = 1; i <= count; i += 1) {
       const sh = shapes.Item(i);
-      if (sh === excludeShape) continue;
+      if (isSameShape(sh, excludeShape)) continue;
       const t = safeGetPlaceholderType(sh);
       if (t !== undefined && BODY_PH_TYPES.has(t)) return sh;
     }
     // 名称 fallback
     for (let i = 1; i <= count; i += 1) {
       const sh = shapes.Item(i);
-      if (sh === excludeShape) continue;
+      if (isSameShape(sh, excludeShape)) continue;
       try {
         if (sh.HasTextFrame && /(content|body|text|placeholder|内容|正文)/i.test(sh.Name || "")) return sh;
       } catch (e) {}
@@ -575,7 +626,7 @@
     // 兜底：第一个有 TextFrame、不是 title、不是页眉/页脚/页码 的形状
     for (let i = 1; i <= count; i += 1) {
       const sh = shapes.Item(i);
-      if (sh === excludeShape) continue;
+      if (isSameShape(sh, excludeShape)) continue;
       const t = safeGetPlaceholderType(sh);
       if (t !== undefined && (SKIP_PH_TYPES.has(t) || TITLE_PH_TYPES.has(t))) continue;
       try { if (sh.HasTextFrame) return sh; } catch (e) {}
@@ -829,8 +880,20 @@
         endIdx = Math.min(count, off + lim);
         winMeta = { total: count, truncated: endIdx < count, nextOffset: endIdx < count ? endIdx : null };
       }
+      const startedAt = Date.now();
+      const budgetMs = 10000;
+      let lastYieldAt = startedAt;
+      let timedOut = false;
       const summary = [];
       for (let i = startIdx; i <= endIdx; i += 1) {
+        if (summary.length > 0 && Date.now() - startedAt >= budgetMs) {
+          timedOut = true;
+          break;
+        }
+        if (Date.now() - lastYieldAt >= 50) {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          lastYieldAt = Date.now();
+        }
         const slide = pres.Slides.Item(i);
         const title = (() => {
           const t = findTitleShape(slide);
@@ -847,7 +910,8 @@
           textPreview: preview > 0 ? text.slice(0, preview) : ""
         });
       }
-      return { count: summary.length, total: winMeta.total, truncated: winMeta.truncated, nextOffset: winMeta.nextOffset, slides: summary };
+      const nextOffset = timedOut ? startIdx + summary.length - 1 : winMeta.nextOffset;
+      return { count: summary.length, total: winMeta.total, truncated: timedOut || winMeta.truncated, nextOffset, slides: summary };
     }
   });
 
@@ -931,10 +995,13 @@
           description: "幻灯片版式"
         },
         title: { type: "string", description: "可选：自动填到标题占位符" },
-        body: { type: "string", description: "可选：自动填到内容占位符（多段用 \\n 分隔）" }
+        body: { type: "string", description: "可选：自动填到内容占位符（多段用 \\n 分隔；兼容 content/text 别名）" },
+        content: { type: "string", description: "body 的别名" },
+        text: { type: "string", description: "body 的别名" }
       }
     },
-    handler: async ({ afterIndex, layout = "text", title, body } = {}) => {
+    handler: async ({ afterIndex, layout = "text", title, body, content, text } = {}) => {
+      const bodyText = body ?? content ?? text;
       const pres = await getPresentation();
       const total = pres.Slides.Count;
       const layoutId = LAYOUTS[layout] ?? LAYOUTS.text;
@@ -945,25 +1012,58 @@
 
       let titleFilled = false;
       let bodyFilled = false;
+      let bodyFallbackTextbox = false;
       let titleShape = null;
+      let titleErr = "";
+      let bodyErr = "";
+      const writeAndVerify = (sh, content, trustOnWrite = false) => {
+        if (!sh) return false;
+        const want = String(content);
+        const needle = want.trim();
+        try {
+          const tr = sh.TextFrame.TextRange;
+          tr.Text = want;
+          if (trustOnWrite) return true;
+          const actual = String(tr.Text || "").trim();
+          return !needle || actual.includes(needle) || actual.length > 0;
+        } catch (e) {
+          return false;
+        }
+      };
+      const slideW = (() => { try { return Number(pres.PageSetup?.SlideWidth) || 960; } catch (e) { return 960; } })();
+      const slideH = (() => { try { return Number(pres.PageSetup?.SlideHeight) || 540; } catch (e) { return 540; } })();
 
       if (title) {
         titleShape = findTitleShape(slide);
-        if (titleShape) {
+        titleFilled = writeAndVerify(titleShape, title);
+        if (!titleFilled) {
           try {
-            titleShape.TextFrame.TextRange.Text = title;
-            titleFilled = true;
-          } catch (e) { /* ignore */ }
+            const tb = slide.Shapes.AddTextbox(1, Math.round(slideW * 0.06), Math.round(slideH * 0.06), Math.round(slideW * 0.88), Math.round(slideH * 0.14));
+            if (tb) {
+              const tr = tb.TextFrame.TextRange;
+              tr.Text = String(title);
+              titleShape = tb;
+              titleFilled = true;
+            }
+          } catch (e) { titleErr = e?.message || String(e); }
         }
       }
 
-      if (body) {
+      if (bodyText) {
         const bodyShape = findBodyShape(slide, titleShape);
-        if (bodyShape) {
+        bodyFilled = writeAndVerify(bodyShape, bodyText);
+        if (!bodyFilled) {
           try {
-            bodyShape.TextFrame.TextRange.Text = body;
-            bodyFilled = true;
-          } catch (e) { /* ignore */ }
+            const top = Math.round(slideH * (title ? 0.24 : 0.1));
+            const height = Math.round(slideH * (title ? 0.66 : 0.8));
+            const tb = slide.Shapes.AddTextbox(1, Math.round(slideW * 0.06), top, Math.round(slideW * 0.88), height);
+            if (tb) {
+              const tr = tb.TextFrame.TextRange;
+              tr.Text = String(bodyText);
+              bodyFilled = true;
+              bodyFallbackTextbox = true;
+            }
+          } catch (e) { bodyErr = e?.message || String(e); }
         }
       }
 
@@ -972,9 +1072,9 @@
         layout,
         titleFilled,
         bodyFilled,
-        // 调用方拿 false 时可以用 wpp_add_text_box 自行补一个文本框上去
-        warning: (title && !titleFilled) || (body && !bodyFilled)
-          ? `部分占位符未找到（titleFilled=${titleFilled}, bodyFilled=${bodyFilled}），请用 wpp_add_text_box 补充`
+        bodyFallbackTextbox: bodyFallbackTextbox || undefined,
+        warning: (title && !titleFilled) || (bodyText && !bodyFilled)
+          ? `部分占位符未找到（titleFilled=${titleFilled}, bodyFilled=${bodyFilled}${titleErr ? `, titleErr=${titleErr}` : ""}${bodyErr ? `, bodyErr=${bodyErr}` : ""}），请用 wpp_add_text_box 补充`
           : undefined
       };
     }
@@ -1217,9 +1317,72 @@
       const pres = await getPresentation();
       const slideObj = getSlideAt(pres, slide || 0);
       const localFileName = await imageAssets()?.ensureLocalImagePath?.(fileName) || fileName;
+      const beforeCount = (() => { try { return Number(slideObj.Shapes?.Count); } catch (e) { return NaN; } })();
+      const diag = {};
       // AddPicture(FileName, LinkToFile, SaveWithDocument, Left, Top, Width?, Height?)
-      const shape = safeAddPicture(pres, slideObj, localFileName, left, top, width, height);
-      return { slide: slideObj.SlideIndex || slide, fileName: localFileName, sourceFileName: fileName, shapeIndex: slideObj.Shapes.Count };
+      let shape = safeAddPicture(pres, slideObj, localFileName, left, top, width, height, diag);
+      let afterCount = (() => { try { return Number(slideObj.Shapes?.Count); } catch (e) { return NaN; } })();
+      let countOk = !Number.isFinite(beforeCount) || !Number.isFinite(afterCount) || afterCount > beforeCount;
+      let strategy = "shapes.add-picture";
+
+      // macOS WPS 沙盒常拒绝对本地路径执行 AddPicture（返回 null）；走 /clipboard/image + Paste 兜底
+      if (!shape || !countOk) {
+        const proxyBase = global.WpsAiRuntime?.proxyBase?.() || "http://127.0.0.1:3890";
+        const clipUrl = `${proxyBase}/clipboard/image`;
+        try {
+          const resp = await fetch(clipUrl, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ path: localFileName })
+          });
+          const payload = await resp.json().catch(() => ({}));
+          if (!resp.ok || !payload.ok) {
+            throw new Error(payload.error || `clipboard/image ${resp.status}`);
+          }
+          const targetIdx = slideObj.SlideIndex || slide || 0;
+          try { if (targetIdx > 0) pres.Application?.ActiveWindow?.View?.GotoSlide?.(targetIdx); } catch (e) {}
+          const pasteAttempts = [
+            () => slideObj.Shapes?.Paste?.(),
+            () => pres.Application?.ActiveWindow?.View?.Paste?.(),
+            () => pres.Application?.ActiveWindow?.Selection?.Paste?.()
+          ];
+          for (const runPaste of pasteAttempts) {
+            let pasted = null;
+            try { pasted = runPaste() || null; } catch (e) {}
+            const nowCount = (() => { try { return Number(slideObj.Shapes?.Count); } catch (e) { return NaN; } })();
+            if (pasted || (Number.isFinite(beforeCount) && Number.isFinite(nowCount) && nowCount > beforeCount)) {
+              afterCount = nowCount;
+              countOk = true;
+              strategy = "clipboard.paste";
+              let targetShape = pasted;
+              try {
+                if (targetShape && typeof targetShape.Item === "function") targetShape = targetShape.Item(1);
+                if (!targetShape && Number.isFinite(afterCount) && afterCount > 0) targetShape = slideObj.Shapes.Item(afterCount);
+              } catch (e) {}
+              shape = targetShape || { _addedByClipboard: true };
+              try { if (typeof left === "number" && isFinite(left)) targetShape.Left = left; } catch (e) {}
+              try { if (typeof top === "number" && isFinite(top)) targetShape.Top = top; } catch (e) {}
+              try { if (typeof width === "number" && width > 0) targetShape.Width = width; } catch (e) {}
+              try { if (typeof height === "number" && height > 0) targetShape.Height = height; } catch (e) {}
+              break;
+            }
+          }
+        } catch (e) {
+          diag.errors = (diag.errors || []).concat([`clipboard: ${e?.message || e}`]);
+        }
+      }
+
+      if (!shape || !countOk) {
+        const detail = Array.isArray(diag.errors) && diag.errors.length ? `；尝试=${diag.errors.join(" | ")}` : "";
+        throw new Error(`在幻灯片插入图片失败：WPS 未新增图片形状（fileName=${localFileName}，shapes=${beforeCount}->${afterCount}${detail}）。`);
+      }
+      return {
+        slide: slideObj.SlideIndex || slide,
+        fileName: localFileName,
+        sourceFileName: fileName,
+        shapeIndex: Number.isFinite(afterCount) ? afterCount : slideObj.Shapes.Count,
+        strategy
+      };
     }
   });
 
@@ -3652,6 +3815,437 @@
         slideHeight: h,
         usedPalette: { primary: palette.primary, accent: palette.accent, bg: palette.bg }
       };
+    }
+  });
+
+  // ---- 批量工具（PPT：一次调用完成多页备注/替换/切换/样式/加页） ----
+
+  function _wppHexToBgr(hex) {
+    const m = String(hex || "").trim().match(/^#([0-9a-f]{6})$/i);
+    if (!m) return null;
+    const v = parseInt(m[1], 16);
+    return ((v >> 16) & 255) + (((v >> 8) & 255) << 8) + ((v & 255) << 16);
+  }
+
+  registry.registerTool({
+    name: "wpp_batch_set_notes",
+    hosts: ["wpp"],
+    description: "批量设置多页幻灯片的演讲备注（一次补齐整套 PPT 讲稿，替代逐页调 wpp_set_notes）。",
+    parameters: {
+      type: "object",
+      required: ["items"],
+      properties: {
+        items: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["slide", "text"],
+            properties: {
+              slide: { type: "integer", minimum: 1 },
+              text: { type: "string" }
+            }
+          }
+        }
+      }
+    },
+    handler: async ({ items } = {}) => {
+      const list = Array.isArray(items) ? items : [];
+      if (!list.length) throw new Error("items 不能为空。");
+      const pres = await getPresentation();
+      let updated = 0;
+      const errors = [];
+      for (let i = 0; i < list.length; i += 1) {
+        const it = list[i] || {};
+        try {
+          const slideObj = getSlideAt(pres, Number(it.slide));
+          const notesPage = slideObj.NotesPage;
+          if (!notesPage) throw new Error("没有备注页");
+          const shapes = notesPage.Item ? notesPage.Item(1).Shapes : notesPage.Shapes;
+          const count = Number(shapes?.Count) || 0;
+          let target = null;
+          for (let si = 1; si <= count; si += 1) {
+            const sh = shapes.Item(si);
+            try {
+              if (sh.HasTextFrame && sh.PlaceholderFormat?.Type === 2) { target = sh; break; }
+            } catch (e) {}
+          }
+          if (!target) {
+            for (let si = 1; si <= count; si += 1) {
+              const sh = shapes.Item(si);
+              try { if (sh.HasTextFrame) { target = sh; break; } } catch (e) {}
+            }
+          }
+          if (!target) throw new Error("找不到备注文本框");
+          target.TextFrame.TextRange.Text = String(it.text || "");
+          updated += 1;
+        } catch (e) {
+          errors.push({ i, slide: it.slide, error: String(e?.message || e) });
+        }
+      }
+      return { total: list.length, updated, failed: errors.length, ...(errors.length ? { errors } : {}) };
+    }
+  });
+
+  registry.registerTool({
+    name: "wpp_batch_replace_text",
+    hosts: ["wpp"],
+    description: "跨页批量查找替换 PPT 中的文本（遍历文本框、形状和表格单元格），适合统一替换品牌名、年份、页脚等。slideIndices 省略表示全部页面。",
+    parameters: {
+      type: "object",
+      required: ["items"],
+      properties: {
+        slideIndices: { type: "array", items: { type: "integer", minimum: 1 } },
+        items: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["find", "replace"],
+            properties: {
+              find: { type: "string" },
+              replace: { type: "string" }
+            }
+          }
+        },
+        dryRun: { type: "boolean", default: false }
+      }
+    },
+    handler: async ({ slideIndices, items, dryRun = false } = {}) => {
+      const list = Array.isArray(items) ? items.filter((x) => x && x.find) : [];
+      if (!list.length) throw new Error("items 不能为空。");
+      const pres = await getPresentation();
+      const totalSlides = Number(pres?.Slides?.Count) || 0;
+      const targets = Array.isArray(slideIndices) && slideIndices.length
+        ? slideIndices.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 1 && n <= totalSlides)
+        : Array.from({ length: totalSlides }, (_, i) => i + 1);
+      let replacements = 0;
+      const touchTextRange = (tr) => {
+        if (!tr) return;
+        let s = "";
+        try { s = String(tr.Text || ""); } catch (e) { return; }
+        if (!s) return;
+        let next = s;
+        let changed = 0;
+        for (const it of list) {
+          const f = String(it.find);
+          const parts = next.split(f);
+          if (parts.length > 1) {
+            changed += parts.length - 1;
+            next = parts.join(String(it.replace ?? ""));
+          }
+        }
+        if (changed > 0) {
+          replacements += changed;
+          if (!dryRun) { try { tr.Text = next; } catch (e) {} }
+        }
+      };
+      for (const si of targets) {
+        try {
+          const slideObj = pres.Slides.Item(si);
+          const count = Number(slideObj?.Shapes?.Count) || 0;
+          for (let j = 1; j <= count; j += 1) {
+            const sh = slideObj.Shapes.Item(j);
+            try { if (sh.HasTextFrame && sh.TextFrame?.HasText) touchTextRange(sh.TextFrame.TextRange); } catch (e) {}
+            try {
+              if (sh.HasTable && sh.Table) {
+                const rows = Number(sh.Table.Rows?.Count) || 0;
+                const cols = Number(sh.Table.Columns?.Count) || 0;
+                for (let r = 1; r <= rows; r += 1) {
+                  for (let c = 1; c <= cols; c += 1) {
+                    try { touchTextRange(sh.Table.Cell(r, c).Shape.TextFrame.TextRange); } catch (e) {}
+                  }
+                }
+              }
+            } catch (e) {}
+          }
+        } catch (e) {}
+      }
+      return { slidesScanned: targets.length, rules: list.length, replacements, dryRun };
+    }
+  });
+
+  registry.registerTool({
+    name: "wpp_batch_set_transitions",
+    hosts: ["wpp"],
+    description: "按页码数组或全套批量设置翻页切换效果与速度。",
+    parameters: {
+      type: "object",
+      required: ["effect"],
+      properties: {
+        slideIndices: { type: "array", items: { type: "integer", minimum: 1 }, description: "省略表示全部幻灯片" },
+        effect: { type: "string", enum: Object.keys(ENTRY_EFFECTS) },
+        speed: { type: "string", enum: ["fast", "medium", "slow"], default: "medium" }
+      }
+    },
+    handler: async ({ slideIndices, effect, speed = "medium" } = {}) => {
+      const effectId = ENTRY_EFFECTS[effect];
+      if (effectId == null) throw new Error(`未知效果：${effect}`);
+      const speedId = TRANSITION_SPEED[speed] || 2;
+      const pres = await getPresentation();
+      const totalSlides = Number(pres?.Slides?.Count) || 0;
+      const targets = Array.isArray(slideIndices) && slideIndices.length
+        ? slideIndices.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 1 && n <= totalSlides)
+        : Array.from({ length: totalSlides }, (_, i) => i + 1);
+      let updated = 0;
+      for (const si of targets) {
+        try {
+          const tr = pres.Slides.Item(si)?.SlideShowTransition;
+          if (!tr) continue;
+          tr.EntryEffect = effectId;
+          try { tr.Speed = speedId; } catch (e) {}
+          updated += 1;
+        } catch (e) {}
+      }
+      return { total: targets.length, updated, effect, speed };
+    }
+  });
+
+  registry.registerTool({
+    name: "wpp_batch_format_shapes",
+    hosts: ["wpp"],
+    description: "批量统一多页/多形状的字体、字号、加粗、斜体、颜色(#RRGGBB)与对齐方式。",
+    parameters: {
+      type: "object",
+      required: ["items"],
+      properties: {
+        items: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["slide", "shapeIndex"],
+            properties: {
+              slide: { type: "integer", minimum: 1 },
+              shapeIndex: { type: "integer", minimum: 1 },
+              fontName: { type: "string" },
+              fontSize: { type: "number" },
+              bold: { type: "boolean" },
+              italic: { type: "boolean" },
+              color: { type: "string", description: "#RRGGBB" },
+              alignment: { type: "string", enum: ["left", "center", "right"] }
+            }
+          }
+        }
+      }
+    },
+    handler: async ({ items } = {}) => {
+      const list = Array.isArray(items) ? items : [];
+      if (!list.length) throw new Error("items 不能为空。");
+      const ALIGN = { left: 1, center: 2, right: 3 };
+      const pres = await getPresentation();
+      let updated = 0;
+      const errors = [];
+      for (let i = 0; i < list.length; i += 1) {
+        const it = list[i] || {};
+        try {
+          const slideObj = getSlideAt(pres, Number(it.slide));
+          const sh = slideObj.Shapes.Item(Number(it.shapeIndex));
+          const tr = sh?.TextFrame?.TextRange;
+          if (!tr) throw new Error("形状不含文本");
+          const font = tr.Font;
+          if (it.fontName) {
+            try { font.Name = it.fontName; } catch (e) {}
+            try { font.NameFarEast = it.fontName; } catch (e) {}
+          }
+          if (it.fontSize != null && Number.isFinite(Number(it.fontSize))) { try { font.Size = Number(it.fontSize); } catch (e) {} }
+          if (typeof it.bold === "boolean") { try { font.Bold = it.bold ? -1 : 0; } catch (e) {} }
+          if (typeof it.italic === "boolean") { try { font.Italic = it.italic ? -1 : 0; } catch (e) {} }
+          if (it.color) {
+            const bgr = _wppHexToBgr(it.color);
+            if (bgr != null) { try { font.Color.RGB = bgr; } catch (e) {} }
+          }
+          if (it.alignment && ALIGN[it.alignment] != null) {
+            try { tr.ParagraphFormat.Alignment = ALIGN[it.alignment]; } catch (e) {}
+          }
+          updated += 1;
+        } catch (e) {
+          errors.push({ i, slide: it.slide, shapeIndex: it.shapeIndex, error: String(e?.message || e) });
+        }
+      }
+      return { total: list.length, updated, failed: errors.length, ...(errors.length ? { errors } : {}) };
+    }
+  });
+
+  registry.registerTool({
+    name: "wpp_batch_add_slides",
+    hosts: ["wpp"],
+    description: "批量在演示文稿末尾或指定起始位置插入多页幻灯片（可同时填标题、正文和版式）。",
+    parameters: {
+      type: "object",
+      required: ["slides"],
+      properties: {
+        startIndex: { type: "integer", minimum: 1, description: "省略表示追加到末尾" },
+        slides: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              layout: { type: "string", enum: ["title", "text", "blank", "titleOnly"], default: "text" },
+              title: { type: "string" },
+              body: { type: "string" }
+            }
+          }
+        }
+      }
+    },
+    handler: async ({ startIndex, slides } = {}) => {
+      const list = Array.isArray(slides) ? slides : [];
+      if (!list.length) throw new Error("slides 不能为空。");
+      if (list.length > 50) throw new Error("单次最多批量添加 50 页幻灯片。");
+      const LAYOUT = { title: 1, text: 2, titleOnly: 11, blank: 12 };
+      const pres = await getPresentation();
+      let cursor = startIndex ? Math.max(1, Number(startIndex)) : ((Number(pres.Slides?.Count) || 0) + 1);
+      const added = [];
+      for (const spec of list) {
+        const lid = LAYOUT[spec?.layout || "text"] || 2;
+        const sl = pres.Slides.Add(cursor, lid);
+        const count = Number(sl?.Shapes?.Count) || 0;
+        let titleFilled = false, bodyFilled = false;
+        if (spec?.title) {
+          for (let j = 1; j <= count; j += 1) {
+            const sh = sl.Shapes.Item(j);
+            try {
+              const t = sh.PlaceholderFormat?.Type;
+              if (t === 1 || t === 3) { sh.TextFrame.TextRange.Text = String(spec.title); titleFilled = true; break; }
+            } catch (e) {}
+          }
+        }
+        if (spec?.body) {
+          for (let j = 1; j <= count; j += 1) {
+            const sh = sl.Shapes.Item(j);
+            try {
+              const t = sh.PlaceholderFormat?.Type;
+              if (t === 2 || t === 7) { sh.TextFrame.TextRange.Text = String(spec.body); bodyFilled = true; break; }
+            } catch (e) {}
+          }
+          if (!bodyFilled) {
+            try {
+              const tb = sl.Shapes.AddTextbox(1, 54, 120, 612, 320);
+              tb.TextFrame.TextRange.Text = String(spec.body);
+              bodyFilled = true;
+            } catch (e) {}
+          }
+        }
+        added.push({ index: cursor, layout: spec?.layout || "text", titleFilled, bodyFilled });
+        cursor += 1;
+      }
+      return { total: list.length, addedCount: added.length, added };
+    }
+  });
+
+  registry.registerTool({
+    name: "wpp_batch_set_background",
+    hosts: ["wpp"],
+    description: "按页码列表或整套批量设置幻灯片纯色背景（#RRGGBB）。slideIndices 省略表示全部页面。",
+    parameters: {
+      type: "object",
+      required: ["color"],
+      properties: {
+        slideIndices: { type: "array", items: { type: "integer", minimum: 1 } },
+        color: { type: "string", description: "#RRGGBB" }
+      }
+    },
+    handler: async ({ slideIndices, color } = {}) => {
+      const pres = await getPresentation();
+      const bgr = parseColor(color);
+      const totalSlides = Number(pres?.Slides?.Count) || 0;
+      const targets = Array.isArray(slideIndices) && slideIndices.length
+        ? slideIndices.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 1 && n <= totalSlides)
+        : Array.from({ length: totalSlides }, (_, i) => i + 1);
+      let updated = 0;
+      for (const si of targets) {
+        try {
+          const slideObj = pres.Slides.Item(si);
+          try { slideObj.FollowMasterBackground = MSO.FALSE; } catch (e) {}
+          const fill = slideObj.Background?.Fill;
+          if (fill) {
+            try { fill.Solid(); } catch (e) {}
+            try { fill.ForeColor.Type = 1; } catch (e) {}
+            try { fill.ForeColor.RGB = bgr; } catch (e) {}
+          }
+          updated += 1;
+        } catch (e) {}
+      }
+      return { total: targets.length, updated, color };
+    }
+  });
+
+  registry.registerTool({
+    name: "wpp_batch_add_animations",
+    hosts: ["wpp"],
+    description: "批量给指定页（或全部页）上的形状添加统一入场动画效果。",
+    parameters: {
+      type: "object",
+      properties: {
+        slideIndices: { type: "array", items: { type: "integer", minimum: 1 } },
+        effect: { type: "string", enum: ["fade", "appear", "fly", "wipe", "zoom"], default: "fade" },
+        trigger: { type: "string", enum: ["onClick", "withPrevious", "afterPrevious"], default: "afterPrevious" }
+      }
+    },
+    handler: async ({ slideIndices, effect = "fade", trigger = "afterPrevious" } = {}) => {
+      const EFF = { appear: 1, fly: 2, fade: 10, wipe: 22, zoom: 23 };
+      const TRIG = { onClick: 1, withPrevious: 2, afterPrevious: 3 };
+      const effId = EFF[effect] ?? 10;
+      const trigId = TRIG[trigger] ?? 3;
+      const pres = await getPresentation();
+      const totalSlides = Number(pres?.Slides?.Count) || 0;
+      const targets = Array.isArray(slideIndices) && slideIndices.length
+        ? slideIndices.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 1 && n <= totalSlides)
+        : Array.from({ length: totalSlides }, (_, i) => i + 1);
+      let added = 0;
+      for (const si of targets) {
+        try {
+          const sl = pres.Slides.Item(si);
+          const seq = sl.TimeLine?.MainSequence;
+          if (!seq || typeof seq.AddEffect !== "function") continue;
+          const cnt = Number(sl.Shapes?.Count) || 0;
+          for (let j = 1; j <= cnt; j += 1) {
+            try {
+              const sh = sl.Shapes.Item(j);
+              seq.AddEffect(sh, effId, 0, trigId);
+              added += 1;
+            } catch (e) {}
+          }
+        } catch (e) {}
+      }
+      return { slides: targets.length, added, effect, trigger };
+    }
+  });
+
+  registry.registerTool({
+    name: "wpp_read_multiple_slides",
+    hosts: ["wpp"],
+    description: "一次读取多页幻灯片的结构与文本摘要（含形状序号、类型、文本与备注预览），大幅减少勘察轮数。",
+    parameters: {
+      type: "object",
+      properties: {
+        slideIndices: { type: "array", items: { type: "integer", minimum: 1 }, description: "省略表示读取全部（最多前 30 页）" },
+        maxTextLen: { type: "integer", minimum: 20, maximum: 500, default: 120 }
+      }
+    },
+    handler: async ({ slideIndices, maxTextLen = 120 } = {}) => {
+      const pres = await getPresentation();
+      const totalSlides = Number(pres?.Slides?.Count) || 0;
+      const cap = Math.max(20, Math.min(500, Number(maxTextLen) || 120));
+      const targets = Array.isArray(slideIndices) && slideIndices.length
+        ? slideIndices.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 1 && n <= totalSlides)
+        : Array.from({ length: Math.min(30, totalSlides) }, (_, i) => i + 1);
+      const slides = [];
+      for (const si of targets) {
+        try {
+          const sl = pres.Slides.Item(si);
+          const cnt = Number(sl?.Shapes?.Count) || 0;
+          const shapes = [];
+          for (let j = 1; j <= cnt; j += 1) {
+            const sh = sl.Shapes.Item(j);
+            let text = "";
+            try { if (sh.HasTextFrame && sh.TextFrame?.HasText) text = String(sh.TextFrame.TextRange.Text || "").replace(/\s+/g, " ").trim().slice(0, cap); } catch (e) {}
+            shapes.push({ index: j, name: sh.Name || "", hasText: !!text, text });
+          }
+          slides.push({ index: si, shapeCount: cnt, shapes });
+        } catch (e) {
+          slides.push({ index: si, error: String(e?.message || e) });
+        }
+      }
+      return { totalSlides, readCount: slides.length, slides };
     }
   });
 })(window);

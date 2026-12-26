@@ -30,6 +30,17 @@ function loadRegistry({ storeSeed = {}, localSeed = {} } = {}) {
   return { registry: sandbox.window.WpsAiProviderRegistry, store, localStorage };
 }
 
+test("后续消息默认排队，保存引导模式后可恢复，非法值回退排队", () => {
+  const { registry, store } = loadRegistry();
+  const settings = registry.loadSettings();
+  assert.equal(settings.followUpMode, "queue");
+  settings.followUpMode = "steer";
+  registry.saveSettings(settings);
+  assert.equal(registry.loadSettings().followUpMode, "steer");
+  store.setItem(SETTINGS_KEY, JSON.stringify({ followUpMode: "invalid" }));
+  assert.equal(registry.loadSettings().followUpMode, "queue");
+});
+
 test("provider 设置从共享 WpsAiStore 读取，避免 Word/Excel localStorage 隔离", () => {
   const settings = {
     activeChatModel: "excel-shared::qwen-plus",

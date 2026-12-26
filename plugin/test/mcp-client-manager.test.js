@@ -5,6 +5,15 @@ const path = require("node:path");
 const { McpClientManager } = require("../tools/mcp-client-manager.js");
 
 const FIXTURE = path.join(__dirname, "fixtures", "fake-mcp-stdio.js");
+test("已连接服务改名后状态同步更新", async () => {
+  const manager = new McpClientManager();
+  try {
+    await manager.reconcile([stdioCfg("rename")]);
+    const status = await manager.reconcile([stdioCfg("rename", { name: "renamed" })]);
+    assert.strictEqual(status[0].name, "renamed");
+    assert.strictEqual(status[0].connected, true);
+  } finally { manager.closeAll(); }
+});
 function stdioCfg(id, extra = {}) {
   return Object.assign({ id, name: id, type: "stdio", enabled: true, command: process.execPath, args: [FIXTURE], env: {} }, extra);
 }

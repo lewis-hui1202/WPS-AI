@@ -372,7 +372,13 @@
     try {
       const text = window.__lingxiDumpLogs();
       if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
+        let timeout;
+        try {
+          await Promise.race([
+            navigator.clipboard.writeText(text),
+            new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error("Clipboard timeout")), 2000); })
+          ]);
+        } finally { clearTimeout(timeout); }
         console.log("logs copied to clipboard (" + text.length + " chars)");
       }
       return text;
@@ -391,7 +397,7 @@
       // 整套 PPT 生成进度条
       "fullDeckProgress", "fullDeckProgressCount", "fullDeckProgressBarFill", "fullDeckProgressLabel",
       "settingsView", "aiView",
-      "providerSelect", "operationModeSelect", "maxToolIterationsInput", "uiLanguageSelect", "ribbonPositionSelect", "aiFollowHighlightInput",
+      "providerSelect", "operationModeSelect", "maxToolIterationsInput", "followUpModeSelect", "uiLanguageSelect", "ribbonPositionSelect", "aiFollowHighlightInput",
       "enableHostWps", "enableHostEt", "enableHostWpp", "enableHostPdf",
       "systemPromptInput", "systemPromptResetBtn", "imageSizeOverrideInput", "showToolCallLogsInput", "splitLayersOnInsertInput",
       "signInBtn", "exchangeCodeBtn", "authCodeInput", "signOutBtn", "tokenInfo",
@@ -543,11 +549,15 @@
       // 附件
       "chatAttachBtn", "chatAttachFile", "chatAttachments", "chatAttachActiveBtn",
       // 修订模式（仅 WPS 文字）
-      "reviseModeBar", "reviseModeToggle", "reviseModeActions", "reviseAcceptAllBtn", "reviseRejectAllBtn",
+      "reviseModeBar", "reviseModeToggle", "reviseModeActions", "reviseAcceptAllBtn", "reviseRejectAllBtn", "reviseContentList",
       // 技能沉淀提示（多轮 + 有实际操作后）
       "skillSuggestBar", "skillSuggestBtn", "skillSuggestDismissBtn",
       // 模型能力 chip
-      "capImage", "capPdf", "capThinking"
+      "capImage", "capPdf", "capThinking",
+      "chatComposerMeta", "chatComposerMetaExpand", "chatComposerMetaDrawer", "chatAskPanel",
+      "chatPipelineSticky", "chatPipelineStickyLabel", "chatPipelineStickyJump",
+      "headerOverflowBtn", "headerOverflowMenu", "headerOverflowUnlock", "headerOverflowDock", "headerOverflowFold",
+      "headerOverflowClose", "paneCloseBtn", "brandStatusBtn", "brandStatusPopover"
     ].forEach((id) => { els[id] = $(id); });
   }
 
@@ -657,27 +667,26 @@
     ].join("\n");
   }
 
-  // 判断是否为「限流（每分钟请求数超限）」类错误：端点常报 rpm exhausted / rate limit / 429 /
-  // too many requests 等，用户看不懂。集中一处正则识别，供友好提示与重试短文案共用。
+  // 限流／额度的识别和文案都在 api-error.js（WpsAiApiError）：
+  // 额度用完（DeepSeek Insufficient Balance、Kimi exceeded_current_quota_error、
+  // 通义 Arrearage、智谱 1113、豆包 AccountOverdueError、硅基 30001…）
+  // 和「请求太频繁」是两件事，前者重试没用，必须充值。
   function isRateLimitError(error) {
-    const raw = String((error && error.message) || error || "");
-    return /\brpm\b|rate.?limit|too many requests|\b429\b|requests per minute|每分钟|请求过于频繁|请求频率过|限流|quota\s*(exceeded|exhaust)/i.test(raw);
+    return !!global.WpsAiApiError?.isRateLimitError?.(error);
   }
-  // 限流错误 → 用户能懂的中文提示；非限流返回 null（交回上层用别的友好化/原始报错）
   function friendlyRateLimitError(error) {
-    if (!isRateLimitError(error)) return null;
-    const raw = String((error && error.message) || error || "");
-    return [
-      "请求太频繁，被模型服务限流了。",
-      "触发了所用 API 端点的「每分钟请求次数」上限——不是文档或插件的问题，是接口的限速。",
-      "怎么办：稍等约 1 分钟再继续；若经常遇到，可换一个额度更高的 Key/端点，或让批量操作一次调用完成（如「统一黑色 / 去背景」已支持一次搞定）。",
-      "",
-      `（服务端原始报错：${raw.slice(0, 160)}）`
-    ].join("\n");
+    return global.WpsAiApiError?.friendlyRateLimitError?.(error) || null;
   }
-  // 限流的一句话短提示（自动重试的 toast 用）；非限流返回 null
   function rateLimitShortReason(error) {
-    return isRateLimitError(error) ? "请求过于频繁，触发接口限流" : null;
+    return global.WpsAiApiError?.shortReason?.(error) || null;
+  }
+  // 当前渠道的线索：用来在报错原文没有品牌名时仍能指出去哪充值。
+  function quotaProviderHint(config) {
+    const c = config || {};
+    return [c.id, c.label, c.baseUrl].filter(Boolean).join(" ");
+  }
+  function friendlyQuotaError(error, config) {
+    return global.WpsAiApiError?.friendlyQuotaError?.(error, { provider: quotaProviderHint(config) }) || null;
   }
 
   // 思考强度：default / off / low / medium / high。点 header 上的 🧠 chip 切换。
@@ -1064,8 +1073,17 @@
     renderAttachments();
   }
 
+  // 输入框为空但挂着附件时也要能发送。附件的增删发生在事件绑定之前，所以放在这里。
+  function refreshSendEnabled() {
+    if (!els.chatSendBtn || !els.chatInput) return;
+    const hasText = !!els.chatInput.value.trim();
+    const hasAttach = pendingAttachments.length > 0;
+    els.chatSendBtn.disabled = !(hasText || hasAttach);
+    try { syncComposerMeta(); } catch (e) {}
+  }
+
   const PROXY_SERVICE_SIG = "lingxi-ai-proxy/v1";
-  const PROXY_HEALTH_TIMEOUT_MS = 800;
+  const PROXY_HEALTH_TIMEOUT_MS = 2500;
   let proxyStatusRetryTimer = 0;
   let proxyStatusFailures = 0;
   let proxyStatusCheckInFlight = null;
@@ -1093,6 +1111,13 @@
     badge.title = title || text;
     badge.classList.remove("proxy-status-pending", "proxy-status-ok", "proxy-status-error");
     badge.classList.add(`proxy-status-${state}`);
+    // 顶栏品牌按钮上的状态点同步颜色；点击可展开详情
+    const trigger = els.brandStatusBtn || $("brandStatusBtn");
+    if (trigger) {
+      trigger.classList.remove("brand-status-pending", "brand-status-ok", "brand-status-error");
+      trigger.classList.add(`brand-status-${state}`);
+      trigger.title = `${title || text} · ${i18nT("查看版本与运行状态")}`;
+    }
   }
 
   async function fetchProxyHealth() {
@@ -1136,7 +1161,15 @@
         hidePluginStartupOverlay();
         return true;
       } catch (error) {
-        showPluginStartupOverlay("插件启动中");
+        try {
+          global.WpsAiAddon?.debugLog?.("proxy-health:initial-fail", {
+            url: global.WpsAiRuntime?.proxyUrl?.("/healthz") || "",
+            dialog: isAnyDialogWindow(),
+            error: String(error?.message || error || "")
+          });
+        } catch (_) {}
+        // 独立 ?mode=... 弹窗已隐藏顶栏状态灯，避免冷启动 /healthz 短暂超时时用全局蒙版遮住整个弹窗
+        if (!isAnyDialogWindow()) showPluginStartupOverlay("插件启动中");
         if (!scanOnFail) {
           proxyStatusFailures += 1;
           setProxyStatusBadge("error", "未连接", "本地代理未连接");
@@ -1156,6 +1189,14 @@
         return true;
       } catch (error) {
         proxyStatusFailures += 1;
+        try {
+          global.WpsAiAddon?.debugLog?.("proxy-health:retry-fail", {
+            url: global.WpsAiRuntime?.proxyUrl?.("/healthz") || "",
+            dialog: isAnyDialogWindow(),
+            failures: proxyStatusFailures,
+            error: String(error?.message || error || "")
+          });
+        } catch (_) {}
         setProxyStatusBadge("error", "未连接", "本地代理未连接，稍后自动重试");
         scheduleProxyStatusRetry();
         return false;
@@ -1594,6 +1635,18 @@
       const t = el.tagName;
       return t === "INPUT" || t === "TEXTAREA" || t === "SELECT" || el.isContentEditable === true;
     };
+    // 输入控件内部的图标按钮（清除/显示隐藏/复制）点到的 target 是 span/svg，
+    // 但语义上仍是输入控件，不能当成非输入区去 window.focus()（会打断输入法/焦点）。
+    const isInputControlTarget = (el) => {
+      if (!el || typeof el.closest !== "function") return false;
+      try {
+        if (el.closest(".antd-input-shell, .antd-input-root, .ant-input-affix-wrapper, .antd-switch-root")) return true;
+        // <label> 会把点击/焦点转交给关联的表单控件（文本输入、开关、下拉、Antd Checkbox…）。
+        // 点标签文字或 .field-tip 时 target 不是 input 本身，也不能当成非输入区去 window.focus()。
+        const label = el.closest("label");
+        return !!(label && (label.htmlFor || label.querySelector("input, select, textarea, button, [role='switch']")));
+      } catch (e) { return false; }
+    };
     const editableTarget = (target) => (
       global.WpsAiEditShortcuts?.getEditableTarget?.(target, activeElement())
       || (isEditable(target) ? target : (isEditable(activeElement()) ? activeElement() : null))
@@ -1743,7 +1796,7 @@
       release();
       // 点到非输入控件时补一次窗口聚焦（ReleaseFocus 在个别平台不生效时的兜底）。
       // 点输入控件时绝不调 window.focus()——那会把刚建立的输入法会话打断，拼音/候选词直接消失。
-      if (!isEditable(ev.target)) {
+      if (!isEditable(ev.target) && !isInputControlTarget(ev.target)) {
         try { if (typeof window.focus === "function") window.focus(); } catch (e) {}
       }
     }, true);
@@ -2012,6 +2065,11 @@
       try { const p = await global.WpsAiHostPdf?.getActivePdfPath?.(); if (p) docPath = p; } catch (e) {}
     }
     if (!docPath || !/\.pdf$/i.test(docPath)) docPath = null;
+    if (canEmbedFunctionPanels()) {
+      setParallelTranslateDocPath(docPath);
+      openParallelTranslateModal();
+      return;
+    }
     const app = global.WpsAiAddon?.getApplicationSync?.();
     if (app && typeof app.ShowDialog === "function") {
       try { localStorage.setItem(PARALLEL_TRANSLATE_DIALOG_REQUEST_KEY, JSON.stringify({ ts: Date.now(), docPath })); } catch (e) {}
@@ -2191,6 +2249,7 @@
   function clearAttachments() {
     pendingAttachments = [];
     renderAttachments();
+    refreshSendEnabled();
   }
 
   function renderAttachments() {
@@ -2198,6 +2257,7 @@
     els.chatAttachments.innerHTML = "";
     if (pendingAttachments.length === 0) {
       els.chatAttachments.classList.add("hidden");
+      try { syncComposerMeta(); } catch (e) {}
       return;
     }
     els.chatAttachments.classList.remove("hidden");
@@ -2235,6 +2295,8 @@
       chip.querySelector(".chat-attach-remove").addEventListener("click", () => removeAttachment(att.id));
       els.chatAttachments.appendChild(chip);
     });
+    refreshSendEnabled();
+    try { syncComposerMeta(); } catch (e) {}
   }
 
   // TEXT 附件全文预览弹窗：点眼睛图标弹出，显示 att.textContent 全文（只读）。
@@ -2408,6 +2470,11 @@
       } else {
         chip.innerHTML = `<span class="chat-attach-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></span><span>${safeName}</span>`;
       }
+      if (a.kind === "text" && a.textContent) {
+        chip.classList.add("is-viewable");
+        chip.title = "点击查看全文";
+        chip.addEventListener("click", () => showTextAttachmentPreview(a));
+      }
       wrap.appendChild(chip);
     });
     els.chatStream?.appendChild(wrap);
@@ -2474,18 +2541,101 @@
   // runChatTurn，引发文档锁提前解除、controller 清错、停止按钮失效、定时器泄漏等连锁故障。
   let chatBusy = false;
   let readOnlyChatTurn = false;
+  const followups = global.WpsAiFollowups.create();
+  let followUpPaused = false;
+  let followUpDraining = false;
+
+  function renderFollowups() {
+    const host = document.getElementById("chatFollowups");
+    if (!host) return;
+    const items = followups.list();
+    host.classList.toggle("hidden", !items.length);
+    host.innerHTML = items.length ? `<div class="chat-followups-heading"><span>${escapeHtml(i18nT(followUpPaused ? "待处理消息（已暂停）" : "待处理消息"))} · ${items.length}</span>${followUpPaused ? `<button type="button" data-followup-action="resume">${escapeHtml(i18nT("继续发送"))}</button>` : ""}</div>` + items.map((item) => `
+      <div class="chat-followup-row">
+        <span class="chat-followup-text" title="${escapeAttr(item.text)}">${escapeHtml(item.text)}</span>
+        <span class="chat-followup-state${item.mode === "steer" ? "" : " is-queue"}">${escapeHtml(i18nT(item.mode === "steer" ? "等待引导" : "排队"))}</span>
+        <button type="button" data-followup-action="steer" data-id="${item.id}" ${item.mode === "steer" || item.attachments?.length ? "disabled" : ""} title="${escapeAttr(i18nT(item.attachments?.length ? "含附件的消息需单独排队发送" : "将这条消息用于引导当前任务"))}">${escapeHtml(i18nT("引导"))}</button>
+        <button type="button" data-followup-action="remove" data-id="${item.id}">${escapeHtml(i18nT("移除"))}</button>
+      </div>`).join("") : "";
+    host.onclick = (ev) => {
+      const button = ev.target.closest("button[data-followup-action]");
+      if (!button || button.disabled) return;
+      const id = Number(button.dataset.id);
+      if (button.dataset.followupAction === "resume") followUpPaused = false;
+      else if (button.dataset.followupAction === "remove") followups.remove(id);
+      else followups.promote(id);
+      renderFollowups();
+      if (!chatBusy) drainFollowups(button.dataset.followupAction === "steer" ? id : undefined);
+    };
+    try { syncComposerMeta(); } catch (e) {}
+  }
+
+  function clearFollowups() {
+    followups.clear();
+    followUpPaused = false;
+    renderFollowups();
+  }
+
+  function takeSteeringMessages(beforeConsume, onMessage) {
+    if (followUpPaused) return [];
+    const items = followups.takeSteering().filter((item) => item.docKey === getCurrentDocKey());
+    if (items.length) beforeConsume?.();
+    const texts = [];
+    for (const item of items) {
+      if (item.docKey !== getCurrentDocKey()) continue;
+      texts.push(item.text);
+      chatHistory.push({ role: "user", content: item.text });
+      // 引导补充消息：和普通用户消息走同一条时间轴气泡（不再用旧 .chat-msg.user 裸文本），
+      // 带「补充」标记；实时与历史回放（renderUserMessage）保持一致的外观和位置。
+      const steerNode = global.WpsAiChatTimeline?.renderUserMessage?.({ text: item.text, steer: true });
+      if (steerNode && els.chatStream) {
+        els.chatStream.appendChild(steerNode);
+        chatStickToBottom = true;
+        chatScrollToBottom();
+        chatLastScrollTop = els.chatStream.scrollTop;
+        updateChatJumpBtnVisibility();
+      } else {
+        appendChatMsg("user", item.text);
+      }
+      onMessage?.(item.text);
+    }
+    renderFollowups();
+    return texts;
+  }
+
+  async function drainFollowups(preferredId) {
+    const single = Number.isFinite(preferredId);
+    if (chatBusy || _longRewriteRunning || (followUpPaused && !single) || followUpDraining) return;
+    followUpDraining = true;
+    try {
+      let item;
+      while (!chatBusy && (!followUpPaused || single) && (item = single ? followups.take(preferredId) : followups.takeNext())) {
+        renderFollowups();
+        if (item.docKey !== getCurrentDocKey()) continue;
+        await runChatTurn(item.text, { attachments: item.attachments || [], config: item.config, model: item.model });
+        if (single) break;
+      }
+    } finally { followUpDraining = false; renderFollowups(); }
+  }
 
   function setChatBusy(isBusy, { readOnly = false } = {}) {
     const wasBusy = chatBusy;
     if (isBusy) readOnlyChatTurn = !!readOnly;
     const skipDocumentLock = readOnlyChatTurn;
     chatBusy = !!isBusy;
-    // Send 与 Stop 按钮互斥：忙碌时显示 Stop，否则显示 Send
+    // 生成期间仍可发送后续消息，停止按钮独立保留。
     if (els.chatSendBtn) {
-      els.chatSendBtn.classList.toggle("hidden", isBusy);
-      els.chatSendBtn.disabled = !!isBusy;
+      els.chatSendBtn.classList.remove("hidden");
+      els.chatSendBtn.disabled = false;
+      els.chatSendBtn.title = i18nT(isBusy ? (currentSettings.followUpMode === "steer" ? "发送引导" : "加入队列") : "发送（Enter / ⌘-Enter）");
+      els.chatSendBtn.setAttribute("aria-label", i18nT(isBusy ? (currentSettings.followUpMode === "steer" ? "发送引导" : "加入队列") : "发送"));
     }
     if (els.chatStopBtn) els.chatStopBtn.classList.toggle("hidden", !isBusy);
+    // 输入胶囊生成中描边流光（BoardUI ComposerLoader 风格，纯 CSS 绘制）：只切类，不改布局
+    if (els.chatInput && typeof els.chatInput.closest === "function") {
+      const inputBox = els.chatInput.closest(".chat-input-box");
+      if (inputBox) inputBox.classList.toggle("is-busy", !!isBusy);
+    }
 
     [els.modelSelect].forEach((b) => { if (b) b.disabled = isBusy; });
     if (els.suggestedActionsList) {
@@ -2500,7 +2650,7 @@
     if (!skipDocumentLock && (isBusy || wasBusy)) applyReviseTurn(isBusy);
     if (!isBusy) readOnlyChatTurn = false;
     // 一轮结束后按当前修订条数刷新「接受全部 / 全部回撤」按钮显隐（有修订才显示）
-    if (!isBusy) updateReviseActions();
+    if (!isBusy) updateReviseActions({ forceContent: true });
     // 文档型 host (wps/wpp/et) 下显示锁定 banner（内嵌进度），其他 host 用独立的 chat-progress。
     // 二选一避免两个指示器视觉重叠。
     const host = currentHostInfo?.host || "*";
@@ -2528,7 +2678,11 @@
     if (els.chatProgress) {
       els.chatProgress.classList.toggle("hidden", !useStandalone);
     }
-    if (!isBusy) setProgressStatus(null);
+    if (!isBusy) {
+      setProgressStatus(null);
+      try { chatLiveTurnRef?.clearLiveStatus?.(); } catch (e) {}
+    }
+    try { syncComposerMeta(); } catch (e) {}
   }
 
   // ===== 文档锁定 / 用户操作检测 =====
@@ -2588,6 +2742,10 @@
     let locked = false;
     try { locked = !!global.WpsAiLock?.isDocumentLocked?.(); } catch (e) { locked = false; }
     els.forceUnlockBtn.classList.toggle("hidden", !(locked && !reviseMode));
+    if (els.headerOverflowUnlock) {
+      els.headerOverflowUnlock.classList.toggle("hidden", !(locked && !reviseMode));
+    }
+    try { syncComposerMeta(); } catch (e) {}
   }
 
   // 修订模式：AI 工作期间(isBusy)包一层——打开原生修订 + 作者设为「文小舟」；结束还原作者。
@@ -2624,10 +2782,12 @@
 
   // 应用修订（接受/回撤全部）在大文档上可能耗时数秒——期间禁用按钮并显示「应用中…」转圈，避免用户
   // 以为卡死或重复点击。
+  let _reviseApplying = false;
   function setReviseApplying(on) {
-    els.reviseModeActions?.classList.toggle("is-applying", !!on);
-    if (els.reviseAcceptAllBtn) els.reviseAcceptAllBtn.disabled = !!on;
-    if (els.reviseRejectAllBtn) els.reviseRejectAllBtn.disabled = !!on;
+    _reviseApplying = !!on;
+    els.reviseModeActions?.classList.toggle("is-applying", _reviseApplying);
+    if (els.reviseAcceptAllBtn) els.reviseAcceptAllBtn.disabled = _reviseApplying;
+    if (els.reviseRejectAllBtn) els.reviseRejectAllBtn.disabled = _reviseApplying;
   }
 
   async function reviseManageAll(action) {
@@ -2635,18 +2795,28 @@
     const w = global.WpsAiHostWriter;
     if (!w || typeof w.manageRevisions !== "function") return;
     setReviseApplying(true);
+    // 先让出一帧，保证按钮的「处理中」禁用态立刻画到屏幕上
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    let clearedAll = false;
     try {
       const r = await w.manageRevisions(action);
       const n = (r && typeof r.before === "number") ? r.before : null;
+      clearedAll = !!(r && r.after === 0);
       showMessage(
         (action === "accept_all" ? "已接受全部修订" : "已全部回撤（拒绝所有修订）") + (n ? `（${n} 条）` : "") + "。",
         "success"
       );
+      if (clearedAll) {
+        // 已经确认剩余 0 条：直接隐藏操作条并清空明细，省掉一次阻塞在重排上的 COM 查询
+        els.reviseModeActions?.classList.add("hidden");
+        els.reviseModeBar?.classList.add("hidden");
+        clearReviseContent();
+      }
     } catch (e) {
       showMessage((action === "accept_all" ? "接受修订失败：" : "回撤失败：") + (e?.message || e), "error");
     } finally {
       setReviseApplying(false);
-      updateReviseActions();
+      if (!clearedAll) updateReviseActions();
     }
   }
 
@@ -2657,18 +2827,76 @@
   function stopReviseActionsPoll() {
     if (reviseActionsPoll) { clearInterval(reviseActionsPoll); reviseActionsPoll = null; }
   }
-  async function updateReviseActions() {
+  async function updateReviseActions(options = {}) {
     if (!els.reviseModeActions) return;
     const show = (currentHostInfo?.host === "wps") && !!currentSettings?.reviseMode;
-    if (!show) { els.reviseModeActions.classList.add("hidden"); stopReviseActionsPoll(); return; }
+    if (!show) {
+      els.reviseModeActions.classList.add("hidden");
+      els.reviseModeBar?.classList.add("hidden");
+      clearReviseContent();
+      stopReviseActionsPoll();
+      return;
+    }
     if (!reviseActionsPoll) reviseActionsPoll = setInterval(() => {
+      if (_reviseApplying) return; // 接受/回撤进行中跳过轮询，避免 COM 撞车
       if (isImeComposing()) return; // 组词期间别读修订数（同步 COM）
       if (!isPaneVisible()) return; // 面板隐藏时别读（常驻 TaskPane 不随窗口销毁）
       updateReviseActions();
     }, 2500);
+    if (_reviseApplying) return;
     let n = 0;
     try { n = (await global.WpsAiHostWriter?.revisionCount?.()) || 0; } catch (e) { n = 0; }
-    els.reviseModeActions.classList.toggle("hidden", !(n > 0));
+    const hasRevisions = n > 0;
+    els.reviseModeActions.classList.toggle("hidden", !hasRevisions);
+    els.reviseModeBar?.classList.toggle("hidden", !hasRevisions);
+    // 左侧「修订内容：」直接列出修订明细，不做收起/展开
+    await renderReviseContent(hasRevisions ? n : 0, !!options.forceContent);
+  }
+
+  // 修订内容：直接显示在操作条左侧，每条一个「类型：文本」小块，不收起不折叠。
+  // 逐条读修订要做多次同步 COM（Author/Type/Range.Text/Date），轮询 2.5s 一次太贵，
+  // 所以只在修订条数变化（或轮次结束 forceContent）时重新读，其余沿用已渲染结果。
+  const REVISE_CONTENT_MAX = 30;
+  const REVISE_CONTENT_TEXT_MAX = 40;
+  let reviseContentShownCount = -1;
+
+  function clearReviseContent() {
+    reviseContentShownCount = -1;
+    if (els.reviseContentList) els.reviseContentList.textContent = "";
+  }
+
+  function clipReviseText(value, max) {
+    const s = String(value == null ? "" : value).replace(/\s+/g, " ").trim();
+    return s.length > max ? s.slice(0, max) + "…" : s;
+  }
+
+  async function renderReviseContent(count, force) {
+    const host = els.reviseContentList;
+    if (!host) return;
+    if (!count) { clearReviseContent(); return; }
+    if (!force && reviseContentShownCount === count) return;
+    let data = null;
+    try { data = await global.WpsAiHostWriter?.readRevisions?.(REVISE_CONTENT_MAX); } catch (e) { data = null; }
+    const revisions = Array.isArray(data?.revisions) ? data.revisions : [];
+    if (!revisions.length) { clearReviseContent(); return; }
+    const total = Math.max(Number(data?.total) || 0, revisions.length);
+    reviseContentShownCount = count;
+    host.innerHTML = "";
+    revisions.forEach((rv) => {
+      const type = String(rv?.type || "修订");
+      const text = clipReviseText(rv?.text, REVISE_CONTENT_TEXT_MAX);
+      const item = document.createElement("span");
+      item.className = "revise-content-item" + (/删除/.test(type) ? " is-delete" : /插入|替换/.test(type) ? " is-insert" : "");
+      item.textContent = text ? `${type}：${text}` : type;
+      item.title = [type, rv?.author, rv?.date, clipReviseText(rv?.text, 200)].filter(Boolean).join(" · ");
+      host.appendChild(item);
+    });
+    if (total > revisions.length) {
+      const more = document.createElement("span");
+      more.className = "revise-content-more";
+      more.textContent = i18nT("另有 {n} 条…", { n: total - revisions.length });
+      host.appendChild(more);
+    }
   }
 
   function readSelectionSig(app, host) {
@@ -2694,6 +2922,20 @@
     const t = text || "";
     if (els.chatProgressText) els.chatProgressText.textContent = t;
     if (els.docLockStatusText) els.docLockStatusText.textContent = t || "AI 正在思考…";
+    if (chatLiveTurnRef?.setLiveStatus) chatLiveTurnRef.setLiveStatus(t || "", false);
+  }
+
+  // 思考过程滚动条：只显示最近 20 个字，首尾几个字淡出（与时间轴里的思考条共用同一实现）。
+  function renderThinkingMarquee(text) {
+    const tl = global.WpsAiChatTimeline;
+    const flat = String(text || "").replace(/\s+/g, " ").trim();
+    const chars = Array.from(flat).slice(-20);
+    const html = tl && typeof tl.reasoningMarqueeHtml === "function"
+      ? tl.reasoningMarqueeHtml(text)
+      : `<span class="think-marquee">${escapeHtml(chars.join(""))}</span>`;
+    if (els.chatProgressText) els.chatProgressText.innerHTML = html;
+    if (els.docLockStatusText) els.docLockStatusText.textContent = chars.length ? "思考中" : "AI 正在思考…";
+    if (chatLiveTurnRef?.setLiveStatus) chatLiveTurnRef.setLiveStatus(html, true);
   }
 
   // 结构化状态：状态图标 + 语义词 + 副信息计数，替代之前"AI 正在生成: xxxxxxx"截断尾巴那种。
@@ -2742,7 +2984,487 @@
   // 暴露给其他模块（如 tools/image.js）的 UI 接口
   global.WpsAiUI = {
     setProgressStatus,
-    setProgressFill
+    setProgressFill,
+    syncComposerMeta,
+    askQuestions
+  };
+
+  /** 当前轮 live 时间轴句柄，供进度/思考条写入轨道尾部 */
+  let chatLiveTurnRef = null;
+
+  function isComposerMetaBlockVisible(el) {
+    return el && !el.classList.contains("hidden");
+  }
+
+  function syncComposerMeta() {
+    const meta = els.chatComposerMeta;
+    if (!meta) return;
+    const primary = meta.querySelector(".chat-composer-meta-primary");
+    const drawer = els.chatComposerMetaDrawer;
+    const expandBtn = els.chatComposerMetaExpand;
+    const primaryKids = primary
+      ? Array.from(primary.children).filter((n) => isComposerMetaBlockVisible(n))
+      : [];
+    const drawerKids = drawer
+      ? Array.from(drawer.children).filter((n) => isComposerMetaBlockVisible(n))
+      : [];
+    const any = primaryKids.length > 0 || drawerKids.length > 0;
+    meta.classList.toggle("hidden", !any);
+    const needDrawer = drawerKids.length > 0;
+    if (expandBtn) {
+      expandBtn.classList.toggle("hidden", !needDrawer);
+      if (!needDrawer && drawer) {
+        drawer.classList.add("hidden");
+        expandBtn.setAttribute("aria-expanded", "false");
+        expandBtn.textContent = "更多";
+      }
+    }
+  }
+
+  // ===== 待用户确认组件（ask_user_questions 工具 → 聊天输入框上方的问答卡片）=====
+  // 支持单选、多选、自己填写；提交后由工具把答案作为结果回传给模型，本轮接着往下做。
+  let askPanelState = null;
+
+  function askPanelFallbackNormalize(raw) {
+    const src = raw && typeof raw === "object" ? raw : {};
+    const questions = (Array.isArray(src.questions) ? src.questions : []).map((q, i) => {
+      const item = q && typeof q === "object" ? q : {};
+      return {
+        id: String(item.id || `q${i + 1}`),
+        header: String(item.header || "").slice(0, 60),
+        question: String(item.question || "").slice(0, 500),
+        multiSelect: !!item.multiSelect,
+        allowCustom: item.allowCustom !== false,
+        options: (Array.isArray(item.options) ? item.options : [])
+          .map((o) => (o && typeof o === "object" ? o : { label: o }))
+          .map((o) => ({ label: String(o.label || ""), description: String(o.description || ""), recommended: !!o.recommended }))
+          .filter((o) => o.label)
+      };
+    }).filter((q) => q.question);
+    return { title: String(src.title || "").slice(0, 160), questions };
+  }
+
+  function askPanelOptionsHtml(q, qi, ans) {
+    const markCls = q.multiSelect ? "is-check" : "is-radio";
+    const opts = q.options.map((opt, oi) => {
+      const on = ans.picked.includes(oi);
+      return `<button type="button" class="chat-ask-option${on ? " is-selected" : ""}" data-ask-action="option" data-q="${qi}" data-o="${oi}" role="${q.multiSelect ? "checkbox" : "radio"}" aria-checked="${on ? "true" : "false"}">
+          <span class="chat-ask-mark ${markCls}${on ? " is-on" : ""}" aria-hidden="true"></span>
+          <span class="chat-ask-option-body">
+            <span class="chat-ask-option-label">${escapeHtml(opt.label)}${opt.recommended ? `<span class="chat-ask-reco">${escapeHtml(i18nT("推荐"))}</span>` : ""}</span>
+            ${opt.description ? `<span class="chat-ask-option-desc">${escapeHtml(opt.description)}</span>` : ""}
+          </span>
+        </button>`;
+    }).join("");
+    const custom = q.allowCustom ? `<div class="chat-ask-custom${ans.customOn ? " is-selected" : ""}">
+        <button type="button" class="chat-ask-mark ${markCls}${ans.customOn ? " is-on" : ""}" data-ask-action="custom-toggle" data-q="${qi}" role="${q.multiSelect ? "checkbox" : "radio"}" aria-checked="${ans.customOn ? "true" : "false"}" aria-label="${escapeAttr(i18nT("自己填写"))}"></button>
+        <input type="text" class="chat-ask-custom-input" data-ask-custom="${qi}" value="${escapeAttr(ans.customText)}" placeholder="${escapeAttr(i18nT("其他：输入你的想法…"))}" autocomplete="off" />
+      </div>` : "";
+    return opts + custom;
+  }
+
+  function askPanelCollapsedSub(state) {
+    const pickedCount = (state?.answers || []).reduce((n, a) => n + ((a?.picked?.length || 0) + (a?.customOn && a?.customText?.trim() ? 1 : 0)), 0);
+    if (pickedCount > 0) return i18nT("已选 {n} 项，点击展开提交", { n: pickedCount });
+    return i18nT("已收起，查看上方方案后点此展开");
+  }
+
+  function syncAskCollapseUi() {
+    const panel = els.chatAskPanel;
+    const state = askPanelState;
+    if (!panel || !state) return;
+    const collapsed = !!state.collapsed;
+    panel.classList.toggle("is-collapsed", collapsed);
+    const sub = panel.querySelector(".chat-ask-sub");
+    if (sub) sub.textContent = collapsed ? askPanelCollapsedSub(state) : i18nT("选好后提交，AI 会按你的选择继续");
+    const btn = panel.querySelector('[data-ask-action="collapse"]');
+    if (btn) {
+      btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+      btn.setAttribute("title", i18nT(collapsed ? "展开" : "收起"));
+      const lbl = btn.querySelector(".chat-ask-toggle-label");
+      if (lbl) lbl.textContent = i18nT(collapsed ? "展开" : "收起");
+    }
+  }
+
+  function renderAskPanel() {
+    const panel = els.chatAskPanel;
+    const state = askPanelState;
+    if (!panel || !state) return;
+    const questionsHtml = state.questions.map((q, qi) => {
+      const kindText = q.multiSelect ? "可多选" : (q.options.length ? "单选" : "自填");
+      const head = `${q.header ? `<span class="chat-ask-chip">${escapeHtml(q.header)}</span>` : ""}<span class="chat-ask-kind">${escapeHtml(i18nT(kindText))}</span>`;
+      return `<section class="chat-ask-question" data-q="${qi}">
+          <div class="chat-ask-question-head">${head}</div>
+          <div class="chat-ask-question-text">${escapeHtml(q.question)}</div>
+          <div class="chat-ask-options" role="${q.multiSelect ? "group" : "radiogroup"}" aria-label="${escapeAttr(q.question)}">${askPanelOptionsHtml(q, qi, state.answers[qi])}</div>
+        </section>`;
+    }).join("");
+    const collapsed = !!state.collapsed;
+    const toggleLabel = i18nT(collapsed ? "展开" : "收起");
+    panel.classList.toggle("is-collapsed", collapsed);
+    panel.innerHTML = `
+      <div class="chat-ask-head" data-ask-action="collapse-head">
+        <span class="chat-ask-badge" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/><circle cx="12" cy="12" r="10"/></svg></span>
+        <div class="chat-ask-head-text">
+          <div class="chat-ask-heading">${escapeHtml(i18nT("待你确认"))}</div>
+          <div class="chat-ask-sub">${escapeHtml(collapsed ? askPanelCollapsedSub(state) : i18nT("选好后提交，AI 会按你的选择继续"))}</div>
+        </div>
+        <button type="button" class="chat-ask-toggle" data-ask-action="collapse" aria-expanded="${collapsed ? "false" : "true"}" title="${escapeAttr(toggleLabel)}">
+          <span class="chat-ask-toggle-label">${escapeHtml(toggleLabel)}</span>
+          <svg class="chat-ask-toggle-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
+      </div>
+      <div class="chat-ask-scroll">
+        ${state.title ? `<div class="chat-ask-title">${escapeHtml(state.title)}</div>` : ""}
+        <div class="chat-ask-list">${questionsHtml}</div>
+      </div>
+      <div class="chat-ask-footer">
+        <button type="button" class="chat-ask-skip" data-ask-action="skip">${escapeHtml(i18nT("跳过"))}</button>
+        <button type="button" class="chat-ask-submit" data-ask-action="submit" disabled>${escapeHtml(i18nT("提交"))}</button>
+      </div>`;
+    updateAskSubmitState();
+  }
+
+  function updateAskSubmitState() {
+    const panel = els.chatAskPanel;
+    const state = askPanelState;
+    if (!panel || !state) return;
+    const answered = state.answers.some((a) => a.picked.length > 0 || (a.customOn && a.customText.trim()));
+    const submit = panel.querySelector(".chat-ask-submit");
+    if (submit) submit.disabled = !answered;
+  }
+
+  function syncAskQuestionUi(qi) {
+    const panel = els.chatAskPanel;
+    const state = askPanelState;
+    if (!panel || !state) return;
+    const ans = state.answers[qi];
+    const scope = panel.querySelector(`.chat-ask-question[data-q="${qi}"]`);
+    if (!scope || !ans) return;
+    scope.querySelectorAll('[data-ask-action="option"]').forEach((btn) => {
+      const on = ans.picked.includes(Number(btn.dataset.o));
+      btn.classList.toggle("is-selected", on);
+      btn.setAttribute("aria-checked", on ? "true" : "false");
+      const mark = btn.querySelector(".chat-ask-mark");
+      if (mark) mark.classList.toggle("is-on", on);
+    });
+    const custom = scope.querySelector(".chat-ask-custom");
+    if (custom) {
+      custom.classList.toggle("is-selected", !!ans.customOn);
+      const mark = custom.querySelector(".chat-ask-mark");
+      if (mark) {
+        mark.classList.toggle("is-on", !!ans.customOn);
+        mark.setAttribute("aria-checked", ans.customOn ? "true" : "false");
+      }
+    }
+    updateAskSubmitState();
+  }
+
+  function collectAskAnswers(state) {
+    const answers = [];
+    state.questions.forEach((q, qi) => {
+      const ans = state.answers[qi];
+      const selected = ans.picked.map((oi) => q.options[oi]?.label).filter(Boolean);
+      const custom = ans.customOn ? String(ans.customText || "").trim().slice(0, 500) : "";
+      if (!selected.length && !custom) return;
+      const item = { id: q.id, question: q.question, selected };
+      if (q.header) item.header = q.header;
+      if (custom) item.custom = custom;
+      answers.push(item);
+    });
+    return answers;
+  }
+
+  function finishAskPanel(result) {
+    const state = askPanelState;
+    if (!state) return;
+    askPanelState = null;
+    try { state.signal?.removeEventListener?.("abort", state.onAbort); } catch (e) {}
+    const panel = els.chatAskPanel;
+    if (panel) {
+      panel.classList.add("hidden");
+      panel.classList.remove("is-collapsed");
+      panel.innerHTML = "";
+    }
+    try { state.resolve?.(result); } catch (e) {}
+  }
+
+  function submitAskPanel() {
+    const state = askPanelState;
+    if (!state) return;
+    const answers = collectAskAnswers(state);
+    if (!answers.length) return;
+    finishAskPanel({ answered: true, skipped: false, answers });
+    try { setProgressState("thinking"); } catch (e) {}
+  }
+
+  function skipAskPanel() {
+    if (!askPanelState) return;
+    finishAskPanel({ answered: false, skipped: true, answers: [] });
+    try { setProgressState("thinking"); } catch (e) {}
+  }
+
+  function askQuestions(rawPayload, options = {}) {
+    return new Promise((resolve) => {
+      const panel = els.chatAskPanel;
+      const normalized = global.WpsAiAskQuestions?.normalize?.(rawPayload) || askPanelFallbackNormalize(rawPayload);
+      const questions = normalized.questions || [];
+      if (!panel || !questions.length) {
+        resolve({ answered: false, aborted: true });
+        return;
+      }
+      if (askPanelState) finishAskPanel({ answered: false, aborted: true });
+      const state = {
+        title: normalized.title || "",
+        questions,
+        answers: questions.map(() => ({ picked: [], customOn: false, customText: "" })),
+        collapsed: false,
+        signal: options.signal || null,
+        onAbort: null,
+        resolve
+      };
+      state.onAbort = () => finishAskPanel({ answered: false, aborted: true });
+      askPanelState = state;
+      try { state.signal?.addEventListener?.("abort", state.onAbort, { once: true }); } catch (e) {}
+      renderAskPanel();
+      panel.classList.remove("hidden");
+      try { setProgressState("tool", "等待你确认"); } catch (e) {}
+      if (state.signal?.aborted) state.onAbort();
+    });
+  }
+
+  function bindAskPanel() {
+    const panel = els.chatAskPanel;
+    if (!panel) return;
+    panel.addEventListener("click", (ev) => {
+      const state = askPanelState;
+      if (!state) return;
+      const trigger = ev.target && ev.target.closest ? ev.target.closest("[data-ask-action]") : null;
+      if (!trigger || !panel.contains(trigger)) return;
+      const action = trigger.dataset.askAction;
+      if (action === "collapse" || action === "collapse-head") {
+        state.collapsed = !state.collapsed;
+        syncAskCollapseUi();
+        return;
+      }
+      if (action === "skip") { skipAskPanel(); return; }
+      if (action === "submit") { submitAskPanel(); return; }
+      const qi = Number(trigger.dataset.q);
+      const ans = state.answers[qi];
+      const q = state.questions[qi];
+      if (!ans || !q) return;
+      if (action === "option") {
+        const oi = Number(trigger.dataset.o);
+        if (q.multiSelect) {
+          ans.picked = ans.picked.includes(oi) ? ans.picked.filter((n) => n !== oi) : ans.picked.concat(oi);
+        } else {
+          ans.picked = [oi];
+          ans.customOn = false;
+        }
+        syncAskQuestionUi(qi);
+      } else if (action === "custom-toggle") {
+        ans.customOn = !ans.customOn;
+        if (ans.customOn && !q.multiSelect) ans.picked = [];
+        syncAskQuestionUi(qi);
+        if (ans.customOn) {
+          const input = panel.querySelector(`.chat-ask-custom-input[data-ask-custom="${qi}"]`);
+          if (input) input.focus();
+        }
+      }
+    });
+    panel.addEventListener("input", (ev) => {
+      const state = askPanelState;
+      const input = ev.target && ev.target.closest ? ev.target.closest("[data-ask-custom]") : null;
+      if (!state || !input) return;
+      const qi = Number(input.dataset.askCustom);
+      const ans = state.answers[qi];
+      const q = state.questions[qi];
+      if (!ans || !q) return;
+      ans.customText = input.value.slice(0, 500);
+      if (ans.customText.trim()) {
+        ans.customOn = true;
+        if (!q.multiSelect) ans.picked = [];
+      } else {
+        ans.customOn = false;
+      }
+      syncAskQuestionUi(qi);
+    });
+    panel.addEventListener("keydown", (ev) => {
+      const input = ev.target && ev.target.closest ? ev.target.closest("[data-ask-custom]") : null;
+      if (!input) return;
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        submitAskPanel();
+      }
+    });
+  }
+
+  function syncPipelineSticky(state) {
+    const bar = els.chatPipelineSticky;
+    const label = els.chatPipelineStickyLabel;
+    if (!bar || !label) return;
+    const s = state || (() => { try { return global.WpsAiDocPipeline?.getState?.(); } catch (e) { return null; } })();
+    if (!s || s.phase === "done" || s.phase === "idle") {
+      bar.classList.add("hidden");
+      return;
+    }
+    const phaseLabel = {
+      select_template: "写文档 · 选模板",
+      outline: "写文档 · 确认大纲",
+      write: "写文档 · 生成中",
+      write_resume: "写文档 · 可继续"
+    };
+    const head = phaseLabel[s.phase] || "写文档";
+    const goal = String(s.goal || "").trim();
+    label.textContent = goal ? `${head}：${goal.slice(0, 48)}${goal.length > 48 ? "…" : ""}` : head;
+    bar.classList.remove("hidden");
+  }
+
+  function jumpToPipelineGateInStream() {
+    const node = els.chatStream?.querySelector?.(".tl-pipeline-cards, .tl-pipeline-outline, .tl-pipeline-resume");
+    if (node && typeof node.scrollIntoView === "function") {
+      node.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    } else if (els.chatStream) {
+      els.chatStream.scrollTop = els.chatStream.scrollHeight;
+    }
+  }
+
+  function countTurnMutationResults(turnEvents, sinceTs) {
+    const hist = global.WpsAiHistory;
+    const isMut = hist?.isMutatingTool?.bind(hist);
+    let n = 0;
+    for (const e of turnEvents || []) {
+      if (e?.type !== "tool_result" || e.result?.ok === false) continue;
+      if (isMut && e.name && !isMut(e.name)) continue;
+      if (sinceTs && e.ts && e.ts < sinceTs) continue;
+      n += 1;
+    }
+    return n;
+  }
+
+  function appendHistoryTurnLink(turnNode, turnEvents, turnStartedAt) {
+    if (!turnNode || turnNode.querySelector?.(".tl-history-cta")) return;
+    const n = countTurnMutationResults(turnEvents, turnStartedAt - 50);
+    if (n <= 0) return;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "tl-history-cta";
+    btn.textContent = `本次写入 ${n} 处 · 在改动记录查看`;
+    btn.addEventListener("click", () => {
+      activateTab("history");
+      try { renderHistory(); } catch (e) {}
+    });
+    turnNode.appendChild(btn);
+  }
+
+  function bindHeaderOverflowMenu() {
+    const btn = els.headerOverflowBtn;
+    const menu = els.headerOverflowMenu;
+    if (!btn || !menu) return;
+    const close = () => {
+      menu.classList.add("hidden");
+      btn.setAttribute("aria-expanded", "false");
+    };
+    const open = () => {
+      menu.classList.remove("hidden");
+      btn.setAttribute("aria-expanded", "true");
+      // 同一时间只保留一个顶栏浮层
+      els.brandStatusPopover?.classList.add("hidden");
+      els.brandStatusBtn?.setAttribute("aria-expanded", "false");
+      if (els.headerOverflowUnlock && els.forceUnlockBtn) {
+        els.headerOverflowUnlock.classList.toggle("hidden", els.forceUnlockBtn.classList.contains("hidden"));
+      }
+      if (els.headerOverflowFold && els.chatFoldToggle) {
+        els.headerOverflowFold.classList.toggle("hidden", els.chatFoldToggle.classList.contains("hidden"));
+      }
+      if (els.headerOverflowDock) {
+        els.headerOverflowDock.classList.toggle("hidden", preferFloatingPanel());
+        if (els.dockToggleLabel) {
+          const dockText = (els.dockToggleLabel.textContent || "").includes("停靠")
+            ? "切换停靠/浮动"
+            : `切换停靠/浮动（${els.dockToggleLabel.textContent}）`;
+          const dockLabelEl = els.headerOverflowDock.querySelector(".header-overflow-label");
+          if (dockLabelEl) dockLabelEl.textContent = dockText;
+        }
+      }
+      if (els.headerOverflowClose) {
+        els.headerOverflowClose.classList.toggle("hidden", !usesInPagePaneClose());
+      }
+    };
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (menu.classList.contains("hidden")) open();
+      else close();
+    });
+    document.addEventListener("click", () => close());
+    menu.addEventListener("click", (ev) => {
+      const action = ev.target?.closest?.("[data-header-action]")?.getAttribute("data-header-action");
+      if (!action) return;
+      ev.stopPropagation();
+      close();
+      if (action === "closePane") { closeMainPane(); return; }
+      const map = {
+        newConversation: els.newConversationBtn,
+        conversations: els.conversationsMenuBtn,
+        chatFold: els.chatFoldToggle,
+        forceUnlock: els.forceUnlockBtn,
+        dock: els.dockToggleBtn,
+        settings: els.openSettingsModalBtn
+      };
+      map[action]?.click?.();
+    });
+  }
+
+  // 顶栏品牌按钮：点击展开「版本 / 本地代理 / 服务」状态详情（单行顶栏收起时只留状态点）
+  function bindBrandStatusPopover() {
+    const btn = els.brandStatusBtn;
+    const pop = els.brandStatusPopover;
+    if (!btn || !pop) return;
+    const close = () => {
+      pop.classList.add("hidden");
+      btn.setAttribute("aria-expanded", "false");
+    };
+    const open = () => {
+      // 关掉其它顶栏浮层（模型下拉 / 更多菜单）
+      els.modelSelectPopup?.classList.add("hidden");
+      els.modelSelectBtn?.setAttribute("aria-expanded", "false");
+      els.headerOverflowMenu?.classList.add("hidden");
+      els.headerOverflowBtn?.setAttribute("aria-expanded", "false");
+      pop.classList.remove("hidden");
+      btn.setAttribute("aria-expanded", "true");
+    };
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (pop.classList.contains("hidden")) open();
+      else close();
+    });
+    const closeOnOutside = (ev) => {
+      if (pop.classList.contains("hidden")) return;
+      if (pop.contains(ev.target) || btn.contains(ev.target)) return;
+      close();
+    };
+    // capture：点在其它会 stopPropagation 的按钮（模型按钮 / 更多按钮）上也能先收起
+    document.addEventListener("click", closeOnOutside, true);
+    document.addEventListener("pointerdown", closeOnOutside, true);
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && !pop.classList.contains("hidden")) close();
+    });
+    pop.addEventListener("click", (ev) => {
+      if (ev.target?.closest?.("#updateAvailableBadge, #canaryHeaderBadge")) close();
+    });
+  }
+
+  function bindComposerMetaExpand() {
+    const btn = els.chatComposerMetaExpand;
+    const drawer = els.chatComposerMetaDrawer;
+    if (!btn || !drawer) return;
+    drawer.classList.add("hidden");
+    btn.addEventListener("click", () => {
+      drawer.classList.toggle("hidden");
+      const collapsed = drawer.classList.contains("hidden");
+      btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+      btn.textContent = collapsed ? "更多" : "收起";
+    });
   };
 
   // ===== 生图独立进度面板 =====
@@ -2830,7 +3552,8 @@
     const label = labelMap[status] || status || "生成中";
     const pct = typeof progress === "number" ? ` · ${progress}%` : "";
     const elapsed = Math.round((elapsedMs || 0) / 1000);
-    if (els.imageGenStatus) els.imageGenStatus.textContent = `${label}${pct} · 已用 ${elapsed}s`;
+    const elapsedTxt = elapsed >= 60 ? formatSessionMs(elapsedMs || 0) : elapsed + "s";
+    if (els.imageGenStatus) els.imageGenStatus.textContent = `${label}${pct} · 已用 ${elapsedTxt}`;
     if (typeof progress === "number") setImageGenBar(progress);
   }
 
@@ -2925,7 +3648,8 @@
     els.providerSelect.value = s.activeProvider;
     els.operationModeSelect.value = s.operationMode;
     applyEnabledHostsToForm();
-    els.maxToolIterationsInput.value = s.maxToolIterations || 150;
+    els.maxToolIterationsInput.value = typeof s.maxToolIterations === "number" ? s.maxToolIterations : 150;
+    if (els.followUpModeSelect) els.followUpModeSelect.value = s.followUpMode === "steer" ? "steer" : "queue";
     if (els.systemPromptInput) els.systemPromptInput.value = (s.systemPrompt != null) ? s.systemPrompt : "";
     if (els.imageSizeOverrideInput) els.imageSizeOverrideInput.value = (s.imageSizeOverride != null) ? s.imageSizeOverride : "";
     if (els.showToolCallLogsInput) els.showToolCallLogsInput.checked = !!s.showToolCallLogs;
@@ -2935,6 +3659,7 @@
     if (els.splitLayersOnInsertInput) els.splitLayersOnInsertInput.checked = s.splitLayersOnInsert !== false;
     if (els.mcpServerEnabledInput) els.mcpServerEnabledInput.checked = !!s.mcpServerEnabled;
     if (els.updateAutoCheckInput) els.updateAutoCheckInput.checked = !!s.updateAutoCheck;
+    if (els.reviseModeToggle) els.reviseModeToggle.checked = !!s.reviseMode;
 
     const oa = s.providers.openai;
     els.openaiBaseUrl.value = oa.baseUrl || "";
@@ -3034,7 +3759,11 @@
     const eh = readEnabledHostsFromForm();
     if (eh.length) currentSettings.enabledHosts = eh;
     const maxIter = parseInt(els.maxToolIterationsInput.value, 10);
-    currentSettings.maxToolIterations = (Number.isFinite(maxIter) && maxIter > 0) ? maxIter : 50;
+    currentSettings.maxToolIterations = global.WpsAiLoopGuard?.normalizeSettingLimit
+      ? global.WpsAiLoopGuard.normalizeSettingLimit(maxIter, 150)
+      : (Number.isFinite(maxIter) ? (maxIter === 0 ? 0 : Math.max(5, Math.min(500, maxIter))) : 150);
+    currentSettings.followUpMode = els.followUpModeSelect?.value === "steer" ? "steer" : "queue";
+    els.maxToolIterationsInput.value = currentSettings.maxToolIterations;
     if (els.systemPromptInput) currentSettings.systemPrompt = els.systemPromptInput.value;
     if (els.imageSizeOverrideInput) currentSettings.imageSizeOverride = els.imageSizeOverrideInput.value;
     if (els.showToolCallLogsInput) currentSettings.showToolCallLogs = !!els.showToolCallLogsInput.checked;
@@ -3042,6 +3771,7 @@
     if (els.splitLayersOnInsertInput) currentSettings.splitLayersOnInsert = !!els.splitLayersOnInsertInput.checked;
     if (els.mcpServerEnabledInput) currentSettings.mcpServerEnabled = !!els.mcpServerEnabledInput.checked;
     if (els.updateAutoCheckInput) currentSettings.updateAutoCheck = !!els.updateAutoCheckInput.checked;
+    if (els.reviseModeToggle) currentSettings.reviseMode = !!els.reviseModeToggle.checked;
     Object.assign(currentSettings.providers.openai, {
       baseUrl: els.openaiBaseUrl.value.trim(),
       apiKey: els.openaiApiKey.value.trim(),
@@ -3254,7 +3984,7 @@
       const sel = m === currentValue ? " selected" : "";
       return `<option value="${escapeAttr(m)}"${sel}>${escapeHtml(m)}</option>`;
     }).join("");
-    return `<select data-role="model-picker" class="model-picker"><option value="">从已拉取的 ${list.length} 个模型中选…</option>${options}</select>`;
+    return `<select data-role="model-picker" class="model-picker"><option value="">选择模型 (${list.length})</option>${options}</select>`;
   }
 
   // 收集所有 enabled chatProviders 的可见模型项：
@@ -3356,8 +4086,55 @@
     if (!els.modelSelectPopup || !els.modelSelectLabel || !els.modelSelectCaps) return;
     els.modelSelectPopup.innerHTML = "";
 
+    // 头部/底栏 chip：仅在供应商有真实品牌图标时展示小图标；无图标或自定义渠道不显示默认占位 logo。
+    const setChipLabel = (modelText, providerText, providerObj) => {
+      let iconHtml = "";
+      if (providerObj) {
+        try {
+          const key = resolveProviderBrand(providerObj);
+          const asset = key && key !== "generic" && key !== "custom" ? PROVIDER_BRAND_ASSETS[key] : "";
+          if (asset && asset !== "default-provider.png") {
+            iconHtml = `<img class="ms-provider-icon" src="./images/providers/${asset}" alt="" aria-hidden="true" onerror="this.remove()">`;
+          }
+        } catch (e) {}
+      }
+      els.modelSelectLabel.innerHTML =
+        iconHtml +
+        `<span class="ms-model">${escapeHtml(modelText)}</span>` +
+        (providerText ? `<span class="ms-provider">${escapeHtml(providerText)}</span>` : "");
+    };
+
+    // 下拉顶部常驻「模型」标签栏 + 右侧刷新模型列表图标按钮
+    const appendPopupHeader = () => {
+      const header = document.createElement("div");
+      header.className = "model-popup-header";
+      const title = document.createElement("span");
+      title.className = "model-popup-header-title";
+      title.textContent = i18nT("模型");
+      const refreshBtn = document.createElement("button");
+      refreshBtn.type = "button";
+      refreshBtn.className = "model-popup-refresh-icon";
+      refreshBtn.title = i18nT("刷新模型列表");
+      refreshBtn.setAttribute("aria-label", i18nT("刷新模型列表"));
+      refreshBtn.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10"/><path d="M20.49 15a9 9 0 0 1-14.85 3.36L1 14"/></svg>`;
+      refreshBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (refreshBtn.classList.contains("is-loading")) return;
+        refreshBtn.classList.add("is-loading");
+        Promise.resolve(refreshModels()).catch(() => {}).finally(() => refreshBtn.classList.remove("is-loading"));
+      });
+      header.appendChild(title);
+      header.appendChild(refreshBtn);
+      els.modelSelectPopup.appendChild(header);
+    };
+    appendPopupHeader();
+
     if (items.length === 0) {
-      els.modelSelectLabel.textContent = "（请在设置里启用至少一个供应商）";
+      setChipLabel("（请在设置里启用至少一个供应商）", "");
+      if (els.modelSelectBtn) {
+        els.modelSelectBtn.title = i18nT("点击选择模型");
+        els.modelSelectBtn.classList.add("is-empty");
+      }
       els.modelSelectCaps.innerHTML = "";
       const empty = document.createElement("div");
       empty.className = "model-select-popup-item disabled";
@@ -3366,12 +4143,25 @@
       return;
     }
 
-    // header 按钮上的 label = "<provider> · <model>"，能力 chip 取当前选中模型
+    // header 按钮上的 label = 模型名 + 供应商，能力 chip 取当前选中模型
     if (selected) {
-      els.modelSelectLabel.textContent = `${selected.providerLabel} · ${selected.modelId}`;
+      const pickedProvider = (currentSettings?.chatProviders || []).find((p) => p.id === selected.providerId);
+      setChipLabel(
+        selected.modelId,
+        selected.providerLabel,
+        pickedProvider || { id: selected.providerId, label: selected.providerLabel, type: selected.providerType }
+      );
+      if (els.modelSelectBtn) {
+        els.modelSelectBtn.title = `${selected.providerLabel} · ${selected.modelId} · ${i18nT("点击选择模型")}`;
+        els.modelSelectBtn.classList.remove("is-empty");
+      }
       els.modelSelectCaps.innerHTML = capChipsHtmlForButton(selected.modelId, selected.providerId);
     } else {
-      els.modelSelectLabel.textContent = "（请选择模型）";
+      setChipLabel("（请选择模型）", "");
+      if (els.modelSelectBtn) {
+        els.modelSelectBtn.title = i18nT("点击选择模型");
+        els.modelSelectBtn.classList.add("is-empty");
+      }
       els.modelSelectCaps.innerHTML = "";
     }
 
@@ -3406,16 +4196,20 @@
       head.type = "button";
       head.className = "model-select-popup-item model-group-head";
       head.dataset.providerId = providerId;
+      head.setAttribute("aria-expanded", String(!isCollapsed));
       // 修 B17：group.label / modelId 来自 provider 的 /models 响应（可能是不可信中转），转义防注入。
-      head.innerHTML = `<span class="model-select-popup-item-label"><span class="model-group-arrow">${isCollapsed ? "▸" : "▾"}</span> ${escapeHtml(group.label)}</span><span class="model-group-count">${group.models.length}</span>`;
+      // 展开箭头改成 16px 的 SVG 雪佛龙（原来 12px 的 ▸/▾ 字符太小）；
+      // 折叠时加 is-collapsed，由 boardui-theme.css 旋转 -90°。
+      head.innerHTML = `<span class="model-group-arrow${isCollapsed ? " is-collapsed" : ""}" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></span><span class="model-select-popup-item-label">${escapeHtml(group.label)}</span><span class="model-group-count">${group.models.length}</span>`;
       const body = document.createElement("div");
       body.className = "model-group-body" + (isCollapsed ? " hidden" : "");
       body.dataset.providerId = providerId;
       bindActivate(head, () => {
         const nowCollapsed = !body.classList.contains("hidden");
         body.classList.toggle("hidden", nowCollapsed);
+        head.setAttribute("aria-expanded", String(!nowCollapsed));
         const arrow = head.querySelector(".model-group-arrow");
-        if (arrow) arrow.textContent = nowCollapsed ? "▸" : "▾";
+        if (arrow) arrow.classList.toggle("is-collapsed", nowCollapsed);
         setProviderCollapsed(providerId, nowCollapsed);
       });
       els.modelSelectPopup.appendChild(head);
@@ -3494,7 +4288,7 @@
         const cls = "cap-chip " + (on ? "cap-on" : "cap-off") + (forced ? " cap-forced" : "");
         const base = on ? CAP_LABEL[k] : `${CAP_LABEL[k]}（不支持）`;
         const tip = `${base}${forced ? " · 已手动设置" : ""} · 点击切换（自动/强制）`;
-        return `<span class="${cls}" role="button" tabindex="0" data-cap="${k}" title="${tip}">${CAP_ICON_SVG[k]}</span>`;
+        return `<span class="${cls}" role="button" tabindex="0" data-cap="${k}" title="${tip}" aria-label="${tip}">${CAP_ICON_SVG[k]}<span class="cap-label">${{ image: "图片", pdf: "PDF", thinking: "思考", tools: "工具" }[k]}</span></span>`;
       })
       .join("");
   }
@@ -3526,12 +4320,61 @@
 
   // 刷新 header 上的能力 chip（图像/PDF/思考）以及附件 chip 警告
   // 模型支持 → 显示 chip；不支持 → 隐藏。思考 chip 同时显示当前 level
+  function formatCtxTokens(n) {
+    const v = Math.max(0, Number(n) || 0);
+    if (v >= 1000000) return `${(v / 1000000).toFixed(v % 1000000 === 0 ? 0 : 1)}M`;
+    if (v >= 1000) return `${(v / 1000).toFixed(v >= 10000 ? 0 : 1)}K`;
+    return String(Math.round(v));
+  }
+
+  function updateContextRing() {
+    const btn = document.getElementById("chatContextRing");
+    const arc = document.getElementById("chatContextRingArc");
+    const pctEl = document.getElementById("chatContextRingPct");
+    if (!btn || !arc) return;
+    const modelId = els.modelSelect?.value || "";
+    const limit = Number(global.WpsAiChatCompress?.contextWindow?.(modelId)) || 128000;
+    const measured = Number(global.WpsAiTokenUsage?.getLastPromptTokens?.()) || 0;
+    // 本轮尚未拿到服务端 prompt_tokens 时，按当前对话字符数做轻量估算
+    let estimated = 0;
+    if (!measured && Array.isArray(chatHistory) && chatHistory.length) {
+      let chars = 0;
+      for (const m of chatHistory) {
+        if (!m) continue;
+        if (typeof m.content === "string") chars += m.content.length;
+        else if (Array.isArray(m.content)) {
+          for (const part of m.content) if (part?.type === "text") chars += String(part.text || "").length;
+        }
+      }
+      estimated = Math.round(chars * 0.6);
+    }
+    const used = measured || estimated;
+    const ratio = limit > 0 ? Math.max(0, Math.min(1, used / limit)) : 0;
+    const pct = Math.round(ratio * 100);
+    const CIRC = 37.7;
+    arc.setAttribute("stroke-dashoffset", (CIRC * (1 - ratio)).toFixed(2));
+    if (pctEl) pctEl.textContent = `${pct}%`;
+    btn.classList.toggle("is-warn", ratio >= 0.7 && ratio < 0.9);
+    btn.classList.toggle("is-high", ratio >= 0.9);
+    const sourceTag = measured ? "" : (estimated > 0 ? "（估算）" : "");
+    const tip = `上下文${sourceTag}：${formatCtxTokens(used)} / ${formatCtxTokens(limit)}（${pct}%）`;
+    btn.title = tip;
+    btn.setAttribute("aria-label", tip);
+    if (!btn.__ctxBound) {
+      btn.__ctxBound = true;
+      btn.addEventListener("click", () => {
+        showMessage(btn.title || "上下文使用情况", "info", { duration: 3000 });
+      });
+    }
+  }
+
   function updateCapabilityBadges() {
     const model = els.modelSelect?.value || "";
     const providerId = getActiveChatModel().providerId || "";
     const cap = global.WpsAiCapabilities?.getCapabilities?.(model, providerId) || { image: false, pdf: false, thinking: false };
     if (els.capImage) els.capImage.classList.toggle("hidden", !cap.image);
     if (els.capPdf) els.capPdf.classList.toggle("hidden", !cap.pdf);
+    try { updateContextRing(); } catch (e) {}
     if (els.capThinking) {
       els.capThinking.classList.toggle("hidden", !cap.thinking);
       const preference = readThinkingLevel();
@@ -3616,8 +4459,9 @@
   // ---------------- 设置弹窗 + 聊天供应商卡片 ----------------
 
   // 浮动模式下 8 个 resize handle 共用同一套 mouse drag 逻辑：
-  //   按 screenX/screenY 的 delta 直接调 pane.Width/Height（必要时也调 Left/Top，
-  //   从北/西方向拉时窗口左上角会移动）
+  //   有宿主 TaskPane 时按 screenX/screenY 的 delta 直接调 pane.Width/Height（必要时也调
+  //   Left/Top，从北/西方向拉时窗口左上角会移动）；
+  //   没有 TaskPane 的独立 ShowDialog 窗口（Windows 文字主面板等）退回 window.resizeTo/moveTo。
   function bindFloatingResizeHandles() {
     const handles = document.querySelectorAll(".resize-handle");
     if (handles.length === 0) return;
@@ -3628,13 +4472,25 @@
 
   function startResize(ev, edge) {
     if (!document.body.classList.contains("is-floating")) return;
-    const pane = global.WpsAiAddon?.getCurrentTaskPane?.();
-    if (!pane) return;
+    const pane = _isDetachedPane ? null : global.WpsAiAddon?.getCurrentTaskPane?.();
+    const usePane = !!pane;
+    // 独立 ShowDialog 窗口没有 TaskPane 句柄，用浏览器窗口几何兜底
+    const win = global;
     let initialW = 0, initialH = 0, initialLeft = 0, initialTop = 0;
-    try { initialW = Number(pane.Width) || 0; } catch (e) {}
-    try { initialH = Number(pane.Height) || 0; } catch (e) {}
-    try { initialLeft = Number(pane.Left) || 0; } catch (e) {}
-    try { initialTop = Number(pane.Top) || 0; } catch (e) {}
+    let paneIsFloating = false;
+    if (usePane) {
+      try { initialW = Number(pane.Width) || 0; } catch (e) {}
+      try { initialH = Number(pane.Height) || 0; } catch (e) {}
+      try { initialLeft = Number(pane.Left) || 0; } catch (e) {}
+      try { initialTop = Number(pane.Top) || 0; } catch (e) {}
+      try { paneIsFloating = Number(pane.DockPosition) === 4; } catch (e) { paneIsFloating = true; }
+    } else {
+      initialW = Number(win.outerWidth) || Number(win.innerWidth) || 0;
+      initialH = Number(win.outerHeight) || Number(win.innerHeight) || 0;
+      initialLeft = Number.isFinite(win.screenX) ? Number(win.screenX) : (Number(win.screenLeft) || 0);
+      initialTop = Number.isFinite(win.screenY) ? Number(win.screenY) : (Number(win.screenTop) || 0);
+    }
+    if (!initialW || !initialH) return;
     const startX = ev.screenX;
     const startY = ev.screenY;
     ev.preventDefault();
@@ -3648,10 +4504,20 @@
       if (edge.includes("w")) { newW = Math.max(280, initialW - dx); newL = initialLeft + (initialW - newW); }
       if (edge.includes("s")) newH = Math.max(240, initialH + dy);
       if (edge.includes("n")) { newH = Math.max(240, initialH - dy); newT = initialTop + (initialH - newH); }
-      try { if ("Width" in pane && newW !== initialW) pane.Width = Math.round(newW); } catch (er) {}
-      try { if ("Height" in pane && newH !== initialH) pane.Height = Math.round(newH); } catch (er) {}
-      try { if ("Left" in pane && newL !== initialLeft) pane.Left = Math.round(newL); } catch (er) {}
-      try { if ("Top" in pane && newT !== initialTop) pane.Top = Math.round(newT); } catch (er) {}
+      if (usePane) {
+        try { if ("Width" in pane && newW !== initialW) pane.Width = Math.round(newW); } catch (er) {}
+        if (!paneIsFloating) return; // 停靠窗格只让调宽度，别动高度/位置
+        try { if ("Height" in pane && newH !== initialH) pane.Height = Math.round(newH); } catch (er) {}
+        try { if ("Left" in pane && newL !== initialLeft) pane.Left = Math.round(newL); } catch (er) {}
+        try { if ("Top" in pane && newT !== initialTop) pane.Top = Math.round(newT); } catch (er) {}
+        return;
+      }
+      try {
+        if ((newW !== initialW || newH !== initialH)
+          && typeof win.resizeTo === "function") win.resizeTo(Math.round(newW), Math.round(newH));
+        if ((newL !== initialLeft || newT !== initialTop)
+          && typeof win.moveTo === "function") win.moveTo(Math.round(newL), Math.round(newT));
+      } catch (er) {}
     }
     function onUp() {
       document.removeEventListener("mousemove", onMove, true);
@@ -3661,8 +4527,40 @@
     document.addEventListener("mouseup", onUp, true);
   }
 
-  // 是否偏好浮窗主面板（与 wps-addon-adapter.preferDialogPaneForHost 一致）：确认 mac/linux 才 true。
-  // 这两端主面板已是独立 ShowDialog 浮窗，「脱离/停靠」按钮无意义，隐藏它；Windows（或识别不出）保留。
+  // macOS/Linux 主面板是浮动 TaskPane，宿主不画标题栏关闭按钮，需要在页面内提供关闭入口；
+  // Windows 的停靠 TaskPane / ShowDialog 已有宿主自己的 ×，不重复显示。
+  function usesInPagePaneClose() {
+    try {
+      if (_isDetachedPane || !isMainPanelPage()) return false;
+      const s = String(navigator.userAgent || "") + " " + String(navigator.platform || "");
+      return /Mac|Macintosh|Mac OS X|Darwin|Linux|X11|CrOS/i.test(s);
+    } catch (e) { return false; }
+  }
+
+  function refreshPaneCloseUI() {
+    const showClose = usesInPagePaneClose();
+    els.paneCloseBtn?.classList.toggle("hidden", !showClose);
+    els.headerOverflowClose?.classList.toggle("hidden", !showClose);
+    // Mac/Linux 主面板本身就是浮动窗格，菜单里再出现「切换停靠/浮动」只会误导。
+    if (preferFloatingPanel()) els.headerOverflowDock?.classList.add("hidden");
+  }
+
+  function closeMainPane() {
+    let ok = false;
+    try { ok = !!global.WpsAiAddon?.closeTaskPane?.(); } catch (e) { ok = false; }
+    if (!ok) {
+      try {
+        const pane = global.WpsAiAddon?.getCurrentTaskPane?.();
+        if (pane && "Visible" in pane) { pane.Visible = false; ok = true; }
+      } catch (e) {}
+    }
+    if (!ok) showMessage("关闭面板失败，请在 WPS 功能区再次点击「文小舟」。", "error");
+    return ok;
+  }
+
+  // 是否偏好浮窗主面板（与 wps-addon-adapter.preferDialogPaneForHost 对齐）：
+  // Linux/macOS 主面板是浮动 TaskPane（Windows 文字是 ShowDialog 浮窗），都没有
+  // 「脱离/停靠」切换的意义，隐藏该按钮；Windows 或识别不出保留。
   function preferFloatingPanel() {
     try {
       const qs = new URLSearchParams(global.location?.search || "");
@@ -3676,8 +4574,13 @@
   // 根据当前 TaskPane 停靠状态刷新「脱离/停靠」按钮的图标和文字
   function refreshDockToggleUI() {
     if (!els.dockToggleBtn || !els.dockToggleIcon || !els.dockToggleLabel) return;
-    // Mac/Linux 主面板已是浮窗，不显示「脱离右侧固定区」按钮
-    if (preferFloatingPanel()) { els.dockToggleBtn.classList.add("hidden"); return; }
+    // Mac/Linux 主面板是浮动窗格（Windows 文字是 ShowDialog 浮窗）：
+    // 不显示「脱离右侧固定区」按钮，但仍要打开 resize 抓手让用户拖动边/角调整宽度。
+    if (preferFloatingPanel()) {
+      els.dockToggleBtn.classList.add("hidden");
+      document.body.classList.add("is-floating");
+      return;
+    }
     const dock = global.WpsAiAddon?.getTaskPaneDockPosition?.();
     // dock=4 浮动；其他（2 右停靠 / null 取不到）都按"已停靠"显示
     const isFloating = dock === 4;
@@ -3704,29 +4607,37 @@
   function openSettingsModal(panel, subtab) {
     if (!els.settingsModal) return;
     const t0 = (global.performance?.now?.() ?? Date.now());
-    renderChatProvidersList();   // 每次打开都重渲，避免 stale
-    const tList = (global.performance?.now?.() ?? Date.now());
-    applySettingsToForm();       // 把 currentSettings 同步进表单（图像 / 统一 / 程序）
-    const tForm = (global.performance?.now?.() ?? Date.now());
+    const finishOpen = () => {
+      const tList = (global.performance?.now?.() ?? Date.now());
+      renderChatProvidersList();
+      applySettingsToForm();
+      const tForm = (global.performance?.now?.() ?? Date.now());
+      if (panel) switchSettingsPanel(panel);
+      if (subtab) activateSettingsSubtabByName(subtab);
+      refreshSettingsWorkspaceFooter();
+      const total = (global.performance?.now?.() ?? Date.now()) - t0;
+      if (total > 60) {
+        try {
+          devLog("settings-open", "打开设置面板偏慢", {
+            totalMs: Math.round(total),
+            providersMs: Math.round(tList - t0),
+            formMs: Math.round(tForm - tList)
+          });
+        } catch (e) {}
+      }
+    };
     els.settingsModal.classList.remove("hidden");
-    if (panel) switchSettingsPanel(panel);
-    if (subtab) activateSettingsSubtabByName(subtab);
-    const total = (global.performance?.now?.() ?? Date.now()) - t0;
-    // 只记录"卡"的那几次，正常几十毫秒不要刷日志。
-    if (total > 60) {
-      try {
-        devLog("settings-open", "打开设置面板偏慢", {
-          totalMs: Math.round(total),
-          providersMs: Math.round(tList - t0),
-          formMs: Math.round(tForm - tList)
-        });
-      } catch (e) {}
+    if (canEmbedFunctionPanels() && functionWorkspace?.settled) {
+      functionWorkspace.settled().then(finishOpen);
+      return;
     }
+    finishOpen();
   }
 
   // 把期望 dialog 尺寸根据屏幕可用区裁剪：低分辨率笔记本 (1366×768) / 多任务窗口里 1600×1000
   // 直接撑爆屏幕看不到底部按钮。规则：在 [minW/H, prefW/H] 之间挑能塞进屏幕的最大值；
   // 边距给 OS 任务栏 / WPS 主窗口标题栏留 100×140。
+  // 返回值是 ShowDialog 用的物理像素（上面裁好的 CSS 尺寸 × devicePixelRatio）。
   function pickDialogSize(prefW, prefH, opts = {}) {
     const minW = opts.minW || 640;
     const minH = opts.minH || 480;
@@ -3736,13 +4647,144 @@
     const sh = (window.screen?.availHeight || window.screen?.height || prefH);
     const w = Math.max(minW, Math.min(prefW, sw - marginW));
     const h = Math.max(minH, Math.min(prefH, sh - marginH));
-    return { w: Math.round(w), h: Math.round(h) };
+    // WPS Application.ShowDialog 的宽高按物理像素处理（参见 wps-addon-adapter 里 * devicePixelRatio 的写法）：
+    // 先在 CSS 像素里裁切到屏幕内，再乘 DPR 换算成物理像素；
+    // 否则 150%/200% 缩放下窗口会缩到设计尺寸的 1/1.5~1/2（设置窗默认只有 ~480 宽）。
+    const dpr = Math.max(1, Number(window.devicePixelRatio) || 1);
+    return { w: Math.round(w * dpr), h: Math.round(h * dpr) };
   }
 
   // 是否主面板页面（不是任何 ShowDialog 子窗口）。子窗口只渲染自己那一块 UI，
   // 主面板才绑定了完整的设置事件。
   function isMainPanelPage() {
     try { return !isAnyDialogWindow() && !isConversationsDialog; } catch (e) { return false; }
+  }
+
+  let functionWorkspace = null;
+  let workspaceWindowLayout = null;
+
+  // macOS/Windows 的独立 ShowDialog 聊天窗（?pane=dialog）宽度固定在 ~420px，无法撑宽；
+  // 让「设置」「PPT 风格」「素材库」等宽面板走既有的独立 960×720 ShowDialog 弹窗，聊天仍保留独立窗防 Cmd+V 双插。
+  function canEmbedFunctionPanels() {
+    return isMainPanelPage() && !!functionWorkspace && !_isDetachedPane;
+  }
+
+  async function workspaceDocumentIsCurrent(snapshot, checkText = true) {
+    if (!canEmbedFunctionPanels()) return true;
+    if (chatBusy || _longRewriteRunning) {
+      showMessage(i18nT("当前任务仍在处理，请结束后再应用预览。"), "info");
+      return false;
+    }
+    if (!snapshot?.documentKey) return true;
+    try {
+      const sameDocument = snapshot.documentKey === getCurrentDocKey();
+      const sameText = !checkText || snapshot.documentText == null
+        || String(await global.WpsAiHostWriter.readDocumentText()).trim() === String(snapshot.documentText).trim();
+      if (sameDocument && sameText) return true;
+    } catch (e) { /* If the source cannot be verified, keep the preview without writing. */ }
+    showMessage(i18nT("文档已发生变化，请重新打开功能并生成预览。"), "info");
+    return false;
+  }
+
+  async function requestWorkspaceWindowLayout(body) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30000);
+    try {
+      const token = global.WpsAiMcpBridge?.getToken?.() || "";
+      const base = global.WpsAiRuntime?.proxyBase?.() || "http://127.0.0.1:3890";
+      const response = await fetch(`${base}/window/layout`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify(body), signal: controller.signal
+      });
+      if (!response.ok) return null;
+      return await response.json();
+    } catch (e) { return null; }
+    finally { clearTimeout(timer); }
+  }
+
+  function setupFunctionWorkspace() {
+    if (!isMainPanelPage() || functionWorkspace) return;
+    const owner = `workspace-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    functionWorkspace = global.WpsAiWorkspace?.create({
+      panelIds: ["quickPromptModal", "selectionPreviewModal", "formatPreviewModal", "complianceModal",
+        "settingsModal", "conversationsMenu", "materialLibraryModal", "historyDetailModal",
+        "stylePresetModal", "outlineModal", "unifyModal", "parallelTranslateModal", "htmlPreviewModal"],
+      translate: i18nT,
+      onExpand: async () => {
+        const size = global.WpsAiWorkspace.targetSize(window.screen, { width: innerWidth, height: innerHeight });
+        const pane = !_isDetachedPane && global.WpsAiAddon?.getCurrentTaskPane?.();
+        if (pane) {
+          try {
+            const read = (key) => { try { return pane[key]; } catch (e) { return undefined; } };
+            workspaceWindowLayout = { type: "pane", pane, width: read("Width"), height: read("Height"), left: read("Left"), top: read("Top") };
+            pane.Width = size.width;
+            if (Number(pane.DockPosition) === 4) {
+              pane.Height = size.height;
+              const screenLeft = Number(window.screen?.availLeft) || 0;
+              const screenTop = Number(window.screen?.availTop) || 0;
+              pane.Left = Math.max(screenLeft, Math.min(Number(pane.Left) || screenLeft, screenLeft + window.screen.availWidth - size.width));
+              pane.Top = Math.max(screenTop, Math.min(Number(pane.Top) || screenTop, screenTop + window.screen.availHeight - size.height));
+            }
+          } catch (e) { /* The responsive workspace also works when the host refuses resizing. */ }
+          return;
+        }
+        if (!_isDetachedPane) return;
+        const isWindows = /Windows|Win32|Win64|WOW64/i.test(`${navigator.userAgent} ${navigator.platform}`);
+        if (isWindows && global.wps) {
+          const result = await requestWorkspaceWindowLayout({ action: "expand", owner, ...size,
+            screenX: window.screenX, screenY: window.screenY, viewportWidth: innerWidth, viewportHeight: innerHeight,
+            devicePixelRatio: window.devicePixelRatio || 1 });
+          if (result?.ok && result.previous && result.handle) {
+            workspaceWindowLayout = { type: "native", handle: result.handle, bounds: result.previous };
+            return;
+          }
+        }
+        workspaceWindowLayout = { type: "browser", width: window.outerWidth, height: window.outerHeight };
+        try { window.resizeTo(size.width, size.height); } catch (e) {}
+      },
+      onRestore: async () => {
+        const saved = workspaceWindowLayout;
+        workspaceWindowLayout = null;
+        if (!saved) return;
+        if (saved.type === "native") {
+          await requestWorkspaceWindowLayout({ action: "restore", owner, handle: saved.handle, bounds: saved.bounds });
+        } else if (saved.type === "pane") {
+          try {
+            saved.pane.Width = saved.width;
+            if (Number(saved.pane.DockPosition) === 4) {
+              saved.pane.Height = saved.height;
+              saved.pane.Left = saved.left;
+              saved.pane.Top = saved.top;
+            }
+          } catch (e) {}
+        } else {
+          try { window.resizeTo(saved.width, saved.height); } catch (e) {}
+        }
+      }
+    });
+    // 功能工作区展开时，窄视口下 .app-shell 会被整体隐藏（见 style.css workspace 媒体查询），
+    // #message 提示条原本长在 .app-shell 里 → 在工作区里保存/测试连接/应用预览等操作的提示看不到。
+    // 打开工作区时把提示条挪到工作区工具栏下方，关闭时挪回 .app-shell 原位。
+    const messageEl = els.message;
+    const messageHome = messageEl?.parentElement
+      ? { parent: messageEl.parentElement, next: messageEl.nextSibling }
+      : null;
+    functionWorkspace.onActiveChange?.((open) => {
+      if (messageEl && messageHome) {
+        try {
+          if (open) {
+            const aside = document.getElementById("functionWorkspace");
+            const content = aside?.querySelector(".function-workspace-content");
+            if (aside && content && messageEl.parentElement !== aside) aside.insertBefore(messageEl, content);
+          } else if (messageEl.parentElement !== messageHome.parent) {
+            const next = messageHome.next && messageHome.parent.contains(messageHome.next) ? messageHome.next : null;
+            messageHome.parent.insertBefore(messageEl, next);
+          }
+        } catch (e) {}
+      }
+      try { refreshSettingsWorkspaceFooter(); } catch (e) {}
+    });
   }
 
   // ===== 设置：Linux 上走面板内 modal，不再新开 ShowDialog 窗口 =====
@@ -3788,6 +4830,10 @@
   // 用 WPS Application.ShowDialog 打开独立的设置窗口（脱离 TaskPane 宽度限制）。
   // 失败回退到 inline modal，保证最差情况下用户能改设置
   function openSettingsAsDialog(initialPanel, initialSubtab) {
+    if (canEmbedFunctionPanels()) {
+      openSettingsModal(initialPanel || "chat", initialSubtab);
+      return;
+    }
     // 「设置」窗口的页面不会被回收：WPS 的 ShowDialog 每调用一次都新建一个 CEF 页面，
     // 窗口关掉后宿主只把窗口销毁，页面留着（实测一次 ~70MB 的 renderer，反复打开会累积）。
     // Linux 的主面板本来就是常驻浮动 TaskPane，所以设置直接在面板内用同一套 inline modal，
@@ -3836,6 +4882,7 @@
   // 用 WPS Application.ShowDialog 打开独立的 PPT 风格设置窗口（脱离 TaskPane 宽度限制，
   // 跟"设置"dialog 一致：modal=true 阻塞到关闭，关掉后 activateWpsApp 把 WPS 拉回前台）。
   function openStylePresetAsDialog() {
+    if (canEmbedFunctionPanels()) { openStylePresetModal(); return; }
     try {
       const base = global.WpsAiAddon?.getUrlPath?.() || "";
       const url = `${base}/taskpane.html?mode=stylepreset`;
@@ -3918,9 +4965,38 @@
     persistSettings();
     populateModelSelector(els.modelSelect?.value);
     renderProviderState();
+    refreshSettingsWorkspaceFooter();
+  }
+
+  function refreshSettingsWorkspaceFooter() {
+    if (!els.saveSettingsBtn || isSettingsDialog) return;
+    const inWorkspace = !!(
+      canEmbedFunctionPanels()
+      && functionWorkspace?.isOpen?.()
+      && els.settingsModal
+      && !els.settingsModal.classList.contains("hidden")
+    );
+    if (!els.saveSettingsBtn.dataset.labelSaveClose) {
+      els.saveSettingsBtn.dataset.labelSaveClose = (els.saveSettingsBtn.textContent || "保存并关闭").trim();
+    }
+    const saveCloseLabel = els.saveSettingsBtn.dataset.labelSaveClose || "保存并关闭";
+    els.saveSettingsBtn.textContent = inWorkspace ? i18nT("保存") : i18nT(saveCloseLabel);
   }
 
   function switchSettingsPanel(name) {
+    if (name === "feedback") {
+      const diagnostics = document.getElementById("feedbackDiagnostics");
+      const copy = document.getElementById("feedbackCopyEnvironment");
+      if (diagnostics && !diagnostics.dataset.bound) {
+        diagnostics.dataset.bound = "1";
+        diagnostics.addEventListener("click", () => document.getElementById("exportDiagBundleBtn")?.click());
+        copy.addEventListener("click", async () => {
+          const text = ["文小舟 " + (document.getElementById("aboutVersion")?.textContent || ""), navigator.userAgent].join("\n");
+          const ok = await copyToClipboard(text);
+          showMessage(i18nT(ok ? "已复制环境信息" : "复制失败"), ok ? "success" : "error");
+        });
+      }
+    }
     document.querySelectorAll(".settings-sidebar-btn").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.settingsPanel === name);
     });
@@ -4019,12 +5095,13 @@
         ).join("")
       : '<span class="muted">未检测到后台服务进程。</span>';
     const uptimeMin = Math.round((data.self?.uptimeSec || 0) / 60);
-    body.innerHTML =
-      '<div class="svc-row"><span class="svc-kind">静态服务端口</span><span class="svc-mem">' + escapeHtml(String(staticPort)) + '</span></div>' +
-      '<div class="svc-row"><span class="svc-kind">代理服务端口</span><span class="svc-mem">' + escapeHtml(String(proxyPort)) + '</span></div>' +
-      '<div class="muted" style="margin:8px 0 4px;font-size:11px">内存占用（合计 ' + fmtBytesShort(total) + '）</div>' +
-      memRows +
-      (data.nodeVersion ? '<div class="muted" style="margin-top:6px;font-size:11px">Node ' + escapeHtml(data.nodeVersion) + ' · 已运行 ' + uptimeMin + ' 分钟</div>' : "");
+    body.innerHTML = `<div class="service-overview"><h4>${escapeHtml(i18nT("后台服务已响应"))}</h4><p>${escapeHtml(i18nT("最近刷新"))} · ${escapeHtml(new Date().toLocaleTimeString())}</p></div>
+      <div class="service-metrics">
+        <div><span>${escapeHtml(i18nT("静态服务端口"))}</span><strong>${escapeHtml(String(staticPort))}</strong></div>
+        <div><span>${escapeHtml(i18nT("代理服务端口"))}</span><strong>${escapeHtml(String(proxyPort))}</strong></div>
+        <div><span>${escapeHtml(i18nT("内存占用"))}</span><strong>${fmtBytesShort(total)}</strong></div>
+      </div><details class="service-process-details"><summary>${escapeHtml(i18nT("进程详情"))}</summary>${memRows}</details>
+      <p class="service-runtime">Node ${escapeHtml(data.nodeVersion || "—")} · ${escapeHtml(i18nT("运行时长"))} ${uptimeMin} min</p>`;
   }
 
   // 拉后台服务的端口 + 内存占用。失败先让 Runtime 重探端口（dev 下 proxy 常在 3892，
@@ -4033,6 +5110,7 @@
     const body = els.svcStatusBody;
     if (!body) return;
     body.innerHTML = '<span class="muted">加载中…</span>';
+    if (els.svcStatusRefreshBtn) els.svcStatusRefreshBtn.disabled = true;
     const doFetch = async () => {
       const base = global.WpsAiRuntime?.proxyBase?.() || "http://127.0.0.1:3890";
       const resp = await fetch(base + "/service/status", { method: "GET", cache: "no-store" });
@@ -4056,7 +5134,9 @@
     } catch (e) {
       if (els.svcMemBadge) els.svcMemBadge.textContent = "内存 —";
       body.innerHTML = '<span class="muted">读取失败：' + escapeHtml(errText(e)) +
-        '。确认后台服务已启动；若刚改过 proxy 代码（dev），请重跑 npm run dev 让新代理带上该接口。</span>';
+        '</span><p class="field-tip">' + escapeHtml(i18nT("请启动后台服务，然后点击刷新重试。")) + '</p>';
+    } finally {
+      if (els.svcStatusRefreshBtn) els.svcStatusRefreshBtn.disabled = false;
     }
   }
 
@@ -4102,6 +5182,7 @@
 
   function renderTokenTrendChart(el, dailyRows) {
     if (!el) return;
+    if (renderTokenEchart(el, dailyRows, "trend")) return;
     const rows = Array.isArray(dailyRows) ? dailyRows : [];
     if (!rows.length) {
       el.innerHTML = `<div class="token-usage-empty">暂无按日记录</div>`;
@@ -4122,7 +5203,10 @@
 
   function renderTokenModelChart(el, rows) {
     if (!el) return;
-    const topRows = (Array.isArray(rows) ? rows : []).filter((r) => (Number(r.total) || 0) > 0).slice(0, 5);
+    if (renderTokenEchart(el, rows, "models")) return;
+    const allRows = (Array.isArray(rows) ? rows : []).filter((r) => (Number(r.total) || 0) > 0);
+    const topRows = allRows.slice(0, 5);
+    if (allRows.length > 5) topRows.push({ model: i18nT("其他"), provider: "", total: allRows.slice(5).reduce((sum, row) => sum + Number(row.total), 0) });
     if (!topRows.length) {
       el.innerHTML = `<div class="token-usage-empty">暂无模型占比</div>`;
       return;
@@ -4142,6 +5226,61 @@
         <span class="token-share-total">${fmtInt(total)}</span>
       </div>`;
     }).join("")}</div>`;
+  }
+
+  function renderTokenEchart(el, rows, kind) {
+    const data = Array.isArray(rows) ? rows : [];
+    el._tokenChartData = { rows: data, kind };
+    if (!global.echarts) {
+      if (!el._tokenChartLoading && global.WpsAiLazyVendor?.ensure) {
+        el._tokenChartLoading = true;
+        global.WpsAiLazyVendor.ensure("echarts").then(() => {
+          el._tokenChartLoading = false;
+          const latest = el._tokenChartData;
+          renderTokenEchart(el, latest.rows, latest.kind);
+        }).catch(() => { el._tokenChartLoading = false; });
+      }
+      return false;
+    }
+    let chart = global.echarts.getInstanceByDom(el);
+    if (!chart) { el.innerHTML = ""; chart = global.echarts.init(el); }
+    const color = getComputedStyle(document.documentElement).getPropertyValue("--text-secondary").trim() || "#65758b";
+    const common = { color: ["#246bfe", "#77b6ff", "#43a58c", "#9a88d6", "#e2ab58", "#aab6c5"], textStyle: { fontFamily: "sans-serif", color }, tooltip: { trigger: kind === "trend" ? "axis" : "item", confine: true, renderMode: "richText" } };
+    if (kind === "trend") {
+      chart.setOption(Object.assign({}, common, {
+        legend: { bottom: 0, textStyle: { color }, data: [i18nT("输入"), i18nT("输出")] },
+        grid: { left: 12, right: 14, top: 18, bottom: 46, containLabel: true },
+        xAxis: { type: "category", data: data.map((row) => shortDateLabel(row.date)), axisLabel: { color, hideOverlap: true } },
+        yAxis: { type: "value", axisLabel: { color }, splitLine: { lineStyle: { color: "#edf0f5" } } },
+        series: ["input", "output"].map((key, index) => ({ name: i18nT(index ? "输出" : "输入"), type: "bar", stack: "tokens", barMaxWidth: 28, data: data.map((row) => Number(row[key]) || 0) }))
+      }), true);
+    } else {
+      const sorted = data.filter((row) => row.total > 0).slice().sort((a, b) => b.total - a.total);
+      const shares = sorted.slice(0, 5).map((row) => ({ name: `${row.provider} / ${row.model}`, value: row.total }));
+      if (sorted.length > 5) shares.push({ name: i18nT("其他"), value: sorted.slice(5).reduce((sum, row) => sum + Number(row.total), 0) });
+      chart.setOption(Object.assign({}, common, {
+        tooltip: Object.assign({}, common.tooltip, { formatter: "{b}\n{c} Token ({d}%)" }),
+        legend: {
+          bottom: 0,
+          type: "scroll",
+          itemWidth: 10,
+          itemHeight: 10,
+          textStyle: { color, fontSize: 11 },
+          formatter: (name) => {
+            const s = String(name || "");
+            const idx = s.indexOf(" / ");
+            return idx >= 0 ? s.slice(idx + 3) : s;
+          }
+        },
+        series: [{ type: "pie", radius: ["34%", "58%"], center: ["50%", "40%"], avoidLabelOverlap: true, label: { show: false }, emphasis: { label: { show: true, formatter: "{d}%", fontSize: 16 } }, data: shares }]
+      }), true);
+    }
+    if (!el._tokenChartObserver && typeof ResizeObserver !== "undefined") {
+      el._tokenChartObserver = new ResizeObserver(() => chart.resize());
+      el._tokenChartObserver.observe(el);
+    }
+    chart.resize();
+    return true;
   }
 
   function renderTokenDailyTable(el, dailyRows) {
@@ -4175,7 +5314,7 @@
       `<div class="token-stat"><span class="token-stat-num">${fmtInt(g.output)}</span><span class="token-stat-lbl">输出</span></div>` +
       `<div class="token-stat"><span class="token-stat-num">${fmtInt(g.total)}</span><span class="token-stat-lbl">总计</span></div>` +
       `<div class="token-stat"><span class="token-stat-num">${fmtInt(g.calls)}</span><span class="token-stat-lbl">调用</span></div>`;
-    if (sessionEl) sessionEl.textContent = `本会话：输入 ${fmtInt(s.input)} · 输出 ${fmtInt(s.output)} · 总计 ${fmtInt(s.total)} · ${fmtInt(s.calls)} 次`;
+    if (sessionEl) sessionEl.textContent = i18nT("本次窗口打开以来") + `：${fmtInt(s.total)} Token · ${fmtInt(s.calls)} ` + i18nT("次");
     const rows = store.getBreakdown(rangeOpts);
     const dailyRows = typeof store.getDailyBreakdown === "function" ? store.getDailyBreakdown(rangeOpts) : [];
     renderTokenTrendChart(trendEl, dailyRows);
@@ -4194,6 +5333,17 @@
     // 用 dataset.bound / 模块级 unsub 防止重复绑定；这样无论是主 TaskPane 流程
     // 还是独立设置窗口（isSettingsDialog）流程，只要走到这个面板就能生效。
     const clearBtn = document.getElementById("tokenUsageClearBtn");
+    if (clearBtn) clearBtn.disabled = !store.getTotals({ days: "all" }).calls;
+    document.querySelectorAll('[data-token-detail]').forEach((button) => {
+      if (button.dataset.bound) return;
+      button.dataset.bound = "1";
+      button.addEventListener("click", () => {
+        const daily = button.dataset.tokenDetail === "daily";
+        dailyTableEl.classList.toggle("hidden", !daily);
+        tableEl.classList.toggle("hidden", daily);
+        document.querySelectorAll('[data-token-detail]').forEach((tab) => tab.setAttribute("aria-selected", String(tab === button)));
+      });
+    });
     if (clearBtn && clearBtn.dataset.bound !== "1") {
       clearBtn.dataset.bound = "1";
       clearBtn.addEventListener("click", () => {
@@ -4255,9 +5405,9 @@
     try {
       const base = global.WpsAiRuntime?.proxyBase?.() || "http://127.0.0.1:3890";
       const r = await fetch(base + "/mcp/status", { cache: "no-store" });
-      if (!r.ok) return;
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const j = await r.json();
-      if (!j || !j.ok) return;
+      if (!j || !j.ok) throw new Error("Invalid MCP status");
       const local = global.WpsAiMcpBridge?.getStatus?.() || {};
       applyMcpStatusToUi({
         enabled: !!currentSettings?.mcpServerEnabled,
@@ -4266,7 +5416,10 @@
         lastError: local.lastError || null,
         lastRegisteredAt: j.registeredAt || local.lastRegisteredAt || null
       });
-    } catch (e) {}
+    } catch (e) {
+      applyMcpStatusToUi({ enabled: !!currentSettings?.mcpServerEnabled, connected: false, toolCount: 0, lastError: i18nT("状态获取失败，请检查后台服务。") });
+      if (els.mcpStatusBadge) els.mcpStatusBadge.textContent = i18nT("状态获取失败");
+    }
   }
 
   function renderMcpPanel() {
@@ -4277,6 +5430,23 @@
       return;
     }
     applyMcpStatusToUi(bridge.getStatus());
+    const serviceLink = document.getElementById("mcpOpenServiceStatus");
+    if (serviceLink && !serviceLink.dataset.bound) {
+      serviceLink.dataset.bound = "1";
+      serviceLink.addEventListener("click", () => switchSettingsPanel("service"));
+    }
+    const target = document.getElementById("mcpConfigTarget");
+    if (target && !target.dataset.bound) {
+      target.dataset.bound = "1";
+      const hint = document.getElementById("mcpConfigTargetHint");
+      els.mcpConfigSnippet.before(target.closest("label"));
+      const updateHint = () => {
+        const paths = { code: "~/.claude.json", desktop: "claude_desktop_config.json", cursor: ".cursor/mcp.json" };
+        hint.textContent = i18nT("配置文件") + "：" + paths[target.value];
+      };
+      target.addEventListener("change", updateHint);
+      updateHint();
+    }
     if (_mcpStatusUnsub) { try { _mcpStatusUnsub(); } catch (e) {} }
     _mcpStatusUnsub = bridge.onStatusChange(applyMcpStatusToUi);
     // 从代理拉权威工具数/连接态（修跨窗口：设置窗口 bridge 不 start，本地永远 0），
@@ -4296,7 +5466,7 @@
             command: "node",
             args: [mcpScript],
             env: Object.assign(
-              { WPS_PROXY_PORT: "3890" },
+              { WPS_PROXY_PORT: String(new URL(global.WpsAiRuntime?.proxyBase?.() || "http://127.0.0.1:3890").port || "3890") },
               token ? { WPS_MCP_TOKEN: token } : {}
             )
           }
@@ -4353,7 +5523,16 @@
     const host = els.mcpCallLogList;
     if (!host) return;
     const bridge = global.WpsAiMcpBridge;
-    const calls = bridge?.listRecentCalls ? bridge.listRecentCalls() : [];
+    const allCalls = bridge?.listRecentCalls ? bridge.listRecentCalls() : [];
+    const filter = document.getElementById("mcpCallFilter");
+    if (filter && !filter.dataset.bound) {
+      filter.dataset.bound = "1";
+      const filterLabel = filter.closest("label");
+      if (filterLabel) host.before(filterLabel);
+      filter.addEventListener("change", renderMcpCallLog);
+    }
+    if (els.mcpCallLogClearBtn) els.mcpCallLogClearBtn.disabled = !allCalls.length;
+    const calls = allCalls.filter((call) => !filter || filter.value === "all" || (filter.value === "success" ? call.ok : !call.ok));
     if (!calls.length) {
       host.innerHTML = '<div class="mcp-call-log-empty">还没有外部 agent 调用记录。启动 MCP 服务并让外部 agent 发起调用后，这里会出现。</div>';
       return;
@@ -4372,8 +5551,7 @@
           <span class="mcp-call-log-time">${time}</span>
           ${ms ? `<span class="mcp-call-log-ms">${ms}</span>` : ""}
         </div>
-        ${argsHtml}
-        ${err}
+        ${argsHtml || err ? `<details><summary>${escapeHtml(i18nT("查看详情"))}</summary>${argsHtml}${err}</details>` : ""}
       </div>`;
     }).join("");
   }
@@ -4416,9 +5594,16 @@
       return;
     }
     // 暴露 plugin 注册的全部工具（跨宿主），按宿主分组显示
-    const defs = reg.listAll();
+    const search = document.getElementById("mcpToolsSearch");
+    if (search && !search.dataset.bound) {
+      search.dataset.bound = "1";
+      host.before(search);
+      search.addEventListener("input", renderMcpToolsList);
+    }
+    const query = (search?.value || "").trim().toLowerCase();
+    const defs = reg.listAll().filter((tool) => `${tool.name} ${tool.description || ""}`.toLowerCase().includes(query));
     if (!defs.length) {
-      host.innerHTML = '<div class="skills-empty">插件未注册任何工具</div>';
+      host.innerHTML = `<div class="skills-empty">${escapeHtml(i18nT(query ? "没有匹配的工具" : "插件未注册任何工具"))}</div>`;
       return;
     }
     // 按宿主分组：wps / wpp / et / pdf / "*"（通用）
@@ -4517,8 +5702,19 @@
       return;
     }
     bindSkillSearch();
+    const enabledFilter = document.getElementById("skillsEnabledOnly");
+    if (enabledFilter && !enabledFilter.dataset.bound) {
+      enabledFilter.dataset.bound = "1";
+      enabledFilter.addEventListener("change", renderSkillsList);
+    }
     host.innerHTML = "";
     const all = Skills.list();
+    const updateSummary = () => {
+      const summary = document.getElementById("skillsEnabledSummary");
+      if (summary) host.before(summary);
+      if (summary) summary.textContent = i18nT("已启用 {n} 项技能，共 {total} 项", { n: all.filter((skill) => Skills.isEnabled(skill.id)).length, total: all.length });
+    };
+    updateSummary();
     if (!all.length) {
       renderSkillCategoryChips(new Map([["all", 0]]));
       host.innerHTML = '<div class="skills-empty">暂无技能</div>';
@@ -4534,6 +5730,7 @@
 
     const q = _skillFilter.query;
     const filtered = all.filter((s) => {
+      if (enabledFilter?.checked && !Skills.isEnabled(s.id)) return false;
       if (_skillFilter.category !== "all" && inferSkillCategory(s) !== _skillFilter.category) return false;
       if (q) {
         const hay = `${s.name || ""}\n${s.description || ""}`.toLowerCase();
@@ -4552,9 +5749,12 @@
       cb.type = "checkbox";
       cb.checked = Skills.isEnabled(skill.id);
       cb.title = "启用 / 停用此技能";
+      cb.setAttribute("aria-label", i18nT("启用 / 停用此技能") + "：" + skill.name);
       cb.addEventListener("change", () => {
         Skills.setEnabled(skill.id, cb.checked);
+        updateSummary();
         item.classList.toggle("enabled", cb.checked);
+        if (enabledFilter?.checked) renderSkillsList();
       });
       const body = document.createElement("div");
       body.className = "skill-item-body";
@@ -4634,9 +5834,16 @@
           <div class="skill-preview-content"></div>
           <div class="skill-preview-loading">加载中…</div>
         </div>
+        <footer class="skill-preview-footer"><label><input type="checkbox" data-act="enable" />${escapeHtml(i18nT("启用此技能"))}</label></footer>
       </div>`;
     document.body.appendChild(overlay);
     _skillPreviewOverlay = overlay;
+    const enableInput = overlay.querySelector('[data-act="enable"]');
+    enableInput.checked = global.WpsAiSkills.isEnabled(skill.id);
+    enableInput.addEventListener("change", () => {
+      global.WpsAiSkills.setEnabled(skill.id, enableInput.checked);
+      renderSkillsList();
+    });
 
     const nameEl = overlay.querySelector(".skill-preview-name");
     const badgeEl = overlay.querySelector(".skill-preview-badge");
@@ -4739,17 +5946,30 @@
       const Skills = global.WpsAiSkills;
       if (!Skills || typeof Skills.getEnabledSkills !== "function") return "";
       const host = opts?.host;
-      const enabled = (Skills.getEnabledSkills() || []).filter((s) => {
-        if (!Array.isArray(s.hostFilter) || !s.hostFilter.length) return true;
-        return !host || s.hostFilter.includes(host);
-      });
-      const parts = ["\n--- 技能（skill）---"];
-      if (enabled.length) {
-        parts.push("下面每个技能封装了针对特定场景的一套详细做法。判断当前任务命中某个技能时，先调 use_skill（name 传技能名）把它的完整指引读进来，再照着做；没命中就正常处理，不用调。");
-        parts.push(enabled.map((s) => `- ${s.name}${s.description ? "：" + s.description : ""}`).join("\n"));
+      const query = String(opts?.query || "");
+      const enabled = typeof Skills.listEnabledForHost === "function"
+        ? Skills.listEnabledForHost(host)
+        : (Skills.getEnabledSkills() || []).filter((s) => {
+            if (!Array.isArray(s.hostFilter) || !s.hostFilter.length) return true;
+            return !host || s.hostFilter.includes(host);
+          });
+      if (!enabled.length) return "";
+      // 技能多时把和这句话最相关的几条连同简介列出；其余只给名字目录（方便用户点名时调用），
+      // 完整指引仍由 use_skill 按需读取。
+      const matched = (query && typeof Skills.matchSkills === "function")
+        ? Skills.matchSkills(query, { host, limit: 4 })
+        : [];
+      const parts = ["\n--- 可用技能（skill）---"];
+      if (matched.length) {
+        parts.push("和当前这句话最相关的技能（命中时先调 use_skill，name 传技能名，读完整指引再照着做；不相关就不要调）：");
+        parts.push(matched.map((s) => `- ${s.name}${s.description ? "：" + s.description : ""}`).join("\n"));
+        const rest = enabled.filter((s) => !matched.some((m) => m.id === s.id));
+        if (rest.length) parts.push(`其余 ${rest.length} 个已启用技能：${rest.map((s) => s.name).join(" / ")}。用户点名某个做法时再用 use_skill。`);
+      } else {
+        parts.push(`已启用技能：${enabled.map((s) => s.name).join(" / ")}。`);
+        parts.push("当前这句话没有明显命中；如果任务其实贴合其中某个技能，先调 use_skill（name 传技能名）读完整指引再照着做，不要逐个试。");
       }
-      // 让 AI 知道能把当前操作沉淀成技能、并持续优化
-      parts.push("当你完成了一套值得复用的操作，或用户要求「把刚才的操作总结成技能 / 记住这个做法 / 优化某技能」时，用 save_skill 把做法沉淀成技能（name 同名则更新=持续优化，description 写清适用场景，content 写清步骤要点）；以后遇到类似任务用 use_skill 复用。沉淀技能时只总结对话历史里已经做过的操作，不要重新执行任何工具、不要改动当前文档，这一轮只调 save_skill。");
+      parts.push("用户要求把刚才的操作总结成技能或优化某技能时，用 save_skill 保存。只总结已经做过的操作，这一轮只调 save_skill。");
       return parts.join("\n");
     } catch (e) { return ""; }
   }
@@ -4783,15 +6003,85 @@
       "cyberpunk", "vaporwave", "synthwave", "retro", "vintage", "y2k",
       "dark mode", "light mode", "high contrast",
       "gradient", "neon", "metallic", "futuristic", "modern", "elegant", "luxury",
-      "industrial", "swiss", "bauhaus", "editorial",
-      // hex 色码（用户直接给颜色就算明确指定）
-      "#"
+      "industrial", "swiss", "bauhaus", "editorial"
     ];
     if (EN.some((k) => s.includes(k))) return true;
+    // hex 色码（用户直接给颜色就算明确指定）。只认真正的色值：#RGB / #RRGGBB / #RRGGBBAA；
+    // 3 位简写必须含字母，避免把「第 #123 号」这类编号当成颜色。
+    const hex = s.match(/#([0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3})\b/i);
+    if (hex && (hex[1].length > 3 || /[a-f]/.test(hex[1]))) return true;
     return false;
   }
 
-  // 把 currentSettings.chatProviders 渲染成可编辑卡片列表
+  const PROVIDER_BRAND_META = Object.freeze({
+    openai: { label: "OpenAI", asset: "openai.png" },
+    anthropic: { label: "Anthropic Claude", asset: "anthropic.png" },
+    gemini: { label: "Google Gemini", asset: "gemini.png" },
+    deepseek: { label: "DeepSeek", asset: "deepseek.png" },
+    moonshot: { label: "Kimi / Moonshot", asset: "moonshot.png" },
+    qwen: { label: "通义千问", asset: "qwen.png" },
+    zhipu: { label: "智谱 GLM", asset: "zhipu.png" },
+    doubao: { label: "豆包", asset: "doubao.png" },
+    siliconflow: { label: "SiliconFlow", asset: "default-provider.png" },
+    openrouter: { label: "OpenRouter", asset: "openrouter.png" },
+    ollama: { label: "Ollama", asset: "ollama.png" },
+    azure: { label: "Azure OpenAI", asset: "default-provider.png" },
+    custom: { label: "自定义供应商", asset: "default-provider.png" },
+    generic: { label: "AI 供应商", asset: "default-provider.png" }
+  });
+
+  const PROVIDER_BRAND_ASSETS = Object.freeze(Object.fromEntries(
+    Object.entries(PROVIDER_BRAND_META).map(([key, meta]) => [key, meta.asset || "default-provider.png"])
+  ));
+  const DEFAULT_PROVIDER_LOGO_PATH = "./images/providers/default-provider.png";
+
+  function resolveProviderBrand(provider) {
+    const id = String(provider?.id || "").toLowerCase();
+    const label = String(provider?.label || "").toLowerCase();
+    const type = String(provider?.type || "").toLowerCase();
+    if (id.includes("anthropic") || label.includes("claude")) return "anthropic";
+    if (id.includes("deepseek") || label.includes("deepseek")) return "deepseek";
+    if (id.includes("gemini") || label.includes("gemini")) return "gemini";
+    if (id.includes("moonshot") || label.includes("kimi") || label.includes("moonshot")) return "moonshot";
+    if (id.includes("qwen") || label.includes("通义") || label.includes("dashscope")) return "qwen";
+    if (id.includes("zhipu") || label.includes("glm")) return "zhipu";
+    if (id.includes("doubao") || id.includes("seedream") || id.includes("jimeng") || label.includes("豆包") || label.includes("火山") || label.includes("即梦") || label.includes("seedream")) return "doubao";
+    if (id.includes("siliconflow") || label.includes("siliconflow")) return "siliconflow";
+    if (id.includes("openrouter") || label.includes("openrouter")) return "openrouter";
+    if (id.includes("ollama") || label.includes("ollama")) return "ollama";
+    if (id.includes("azure") || label.includes("azure")) return "azure";
+    if (
+      id.includes("openai") || id.includes("codex")
+      || type === "codex" || type === "openai" || type === "openai-responses"
+      || type === "codex-bridge" || type === "codex-oauth"
+      || label.includes("openai") || label.includes("chatgpt")
+      || label.includes("兼容") || label.includes("compatible")
+    ) return "openai";
+    if (id.includes("custom") || label.includes("自定义")) return "custom";
+    return "generic";
+  }
+
+  function providerLogoHtml(provider) {
+    const key = resolveProviderBrand(provider);
+    const meta = PROVIDER_BRAND_META[key] || PROVIDER_BRAND_META.generic;
+    const asset = PROVIDER_BRAND_ASSETS[key] || "default-provider.png";
+    const assetPath = `./images/providers/${asset}`;
+    return `<span class="provider-logo provider-logo-${key}" role="img" aria-label="${escapeAttr(meta.label)}"><img src="${assetPath}" alt="" aria-hidden="true" data-provider-logo="${key}" onerror="this.onerror=null;this.src='${DEFAULT_PROVIDER_LOGO_PATH}'"></span>`;
+  }
+
+  function providerEndpointText(provider) {
+    if (provider?.type === "codex") return "ChatGPT OAuth";
+    const baseUrl = String(provider?.baseUrl || "").trim();
+    if (!baseUrl) return i18nT("待填写服务地址");
+    return baseUrl.replace(/^https?:\/\//i, "").replace(/\/$/, "");
+  }
+
+  function providerModelSummary(provider) {
+    const count = Array.isArray(modelsByProvider[provider?.id]) ? modelsByProvider[provider.id].length : 0;
+    return count ? i18nT("{n} 个模型", { n: count }) : i18nT("未拉取模型");
+  }
+
+  // 把 currentSettings.chatProviders 渲染成可编辑供应商目录
   function renderChatProvidersList() {
     renderLocalModelGuideSlot();
     const wrap = els.chatProvidersList;
@@ -4804,20 +6094,33 @@
     wrap.innerHTML = "";
     (currentSettings.chatProviders || []).forEach((p, idx) => {
       const card = document.createElement("div");
-      card.className = "chat-provider-card" + (p.enabled ? "" : " disabled");
+      card.className = "chat-provider-card" + (p.enabled ? " enabled" : " disabled");
       card.dataset.providerId = p.id;
       if (expandedProviderIds.has(p.id)) card.classList.add("expanded");
       const head = document.createElement("div");
       head.className = "chat-provider-card-head";
       head.innerHTML = `
-        ${providerHealthDotHtml(p.id)}
-        <span class="chat-provider-card-label">${escapeHtml(p.label || p.id)}</span>
-        <span class="chat-provider-card-type">${escapeHtml(p.type)}</span>
+        ${providerLogoHtml(p)}
+        <div class="chat-provider-card-main">
+          <div class="chat-provider-card-title-row">
+            <span class="chat-provider-card-label">${escapeHtml(p.label || p.id)}</span>
+            <span class="chat-provider-card-type">${escapeHtml(p.type)}</span>
+          </div>
+          <span class="chat-provider-card-endpoint">${escapeHtml(providerEndpointText(p))}</span>
+        </div>
+        <div class="chat-provider-card-status">
+          ${providerHealthDotHtml(p.id)}
+          <span data-role="state">${escapeHtml(i18nT(p.enabled ? "已启用" : "未启用"))}</span>
+          <span class="chat-provider-card-model-count">${escapeHtml(providerModelSummary(p))}</span>
+        </div>
         <label class="chat-provider-card-toggle">
           <input type="checkbox" data-role="toggle" ${p.enabled ? "checked" : ""}/>
-          <span>启用</span>
+          <span>${escapeHtml(i18nT("启用"))}</span>
         </label>
-        <button type="button" class="card-action-btn" data-role="test" title="测试此供应商（拉取模型列表）" aria-label="测试">
+        <button type="button" class="card-action-btn provider-fetch-btn" data-role="fetch-models" title="拉取模型列表" aria-label="拉取模型列表">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10"/><path d="M20.49 15a9 9 0 0 1-14.85 3.36L1 14"/></svg>
+        </button>
+        <button type="button" class="card-action-btn" data-role="test" title="测试对话" aria-label="测试对话">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
           </svg>
@@ -4825,12 +6128,15 @@
         <span class="chat-provider-card-chev">▾</span>
       `;
       head.addEventListener("click", (ev) => {
-        if (ev.target.closest('[data-role="toggle"], [data-role="test"]')) return;
+        if (ev.target.closest('[data-role="toggle"], .chat-provider-card-toggle, [data-role="test"], [data-role="fetch-models"]')) return;
         card.classList.toggle("expanded");
       });
       head.querySelector('[data-role="toggle"]').addEventListener("change", (ev) => {
         p.enabled = ev.target.checked;
+        card.classList.toggle("enabled", p.enabled);
         card.classList.toggle("disabled", !p.enabled);
+        const state = card.querySelector('[data-role="state"]');
+        if (state) state.textContent = i18nT(p.enabled ? "已启用" : "未启用");
         persistSettings();
         populateModelSelector(els.modelSelect?.value);
       });
@@ -4840,6 +6146,12 @@
         persistSettings();
         await testSpecificProvider(p);
       });
+      head.querySelector('[data-role="fetch-models"]').addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        applyChatProviderCardEdits(card, p);
+        persistSettings();
+        await fetchSpecificProviderModels(p);
+      });
       card.appendChild(head);
 
       const body = document.createElement("div");
@@ -4848,24 +6160,28 @@
       const cachedChatModels = modelsByProvider[p.id] || [];
       const chatModelsPicker = buildModelPickerHtml(cachedChatModels, p.defaultModel);
       const chatModelsHint = cachedChatModels.length
-        ? `<small class="field-tip">从下拉选中即填进左侧输入框。可手动输入未列出的模型。</small>`
-        : `<small class="field-tip">点右上角 ⚡ 测试供应商后，这里会出现"模型下拉"。</small>`;
+        ? `<small class="field-tip">可从下拉选择已拉取的 ${cachedChatModels.length} 个模型，也可直接输入自定义 ID。</small>`
+        : `<small class="field-tip">尚未拉取模型列表，填好地址和 Key 后点右侧「拉取模型」。</small>`;
+      const inlineFetchBtn = `<button type="button" class="ghost-btn compact-btn provider-inline-fetch-btn" data-role="fetch-models-inline">拉取模型</button>`;
 
       if (p.type === "codex") {
         // Codex 走 ChatGPT OAuth —— 直接在卡片内做完整的 4 步授权流，而不是依赖隐藏的 legacy UI
         renderCodexCardBody(body, p, cachedChatModels, chatModelsHint);
       } else if (p.type === "anthropic") {
         body.innerHTML = `
-          <label class="field required"><span>Base URL</span><input type="text" data-field="baseUrl" placeholder="https://api.anthropic.com/v1" value="${escapeAttr(p.baseUrl || "")}"/></label>
-          <label class="field required"><span>API Key</span><input type="password" data-field="apiKey" placeholder="sk-ant-..." value="${escapeAttr(p.apiKey || "")}"/></label>
-          <label class="field required"><span>默认模型</span>
-            <div class="field-with-picker">
-              <input type="text" data-field="defaultModel" placeholder="claude-sonnet-4-6" value="${escapeAttr(p.defaultModel || "")}"/>
-              ${chatModelsPicker}
-            </div>
-            ${chatModelsHint}
-          </label>
-          <label class="field"><span>Anthropic Version</span><input type="text" data-field="anthropicVersion" placeholder="2023-06-01" value="${escapeAttr(p.anthropicVersion || "2023-06-01")}"/></label>
+          <div class="provider-form-grid">
+            <label class="field required"><span>Base URL</span><input type="text" data-field="baseUrl" placeholder="https://api.anthropic.com/v1" value="${escapeAttr(p.baseUrl || "")}"/></label>
+            <label class="field"><span>Anthropic Version</span><input type="text" data-field="anthropicVersion" placeholder="2023-06-01" value="${escapeAttr(p.anthropicVersion || "2023-06-01")}"/></label>
+            <label class="field required provider-field-full"><span>API Key</span><input type="password" data-field="apiKey" placeholder="sk-ant-..." value="${escapeAttr(p.apiKey || "")}"/></label>
+            <label class="field required provider-field-full"><span>默认模型</span>
+              <div class="field-with-picker">
+                <input type="text" data-field="defaultModel" placeholder="claude-sonnet-4-6" value="${escapeAttr(p.defaultModel || "")}"/>
+                ${chatModelsPicker}
+                ${inlineFetchBtn}
+              </div>
+              ${chatModelsHint}
+            </label>
+          </div>
         `;
       } else {
         // openai 兼容 —— 同时覆盖 gemini / azure / openai-responses：都用 baseUrl + apiKey + 默认模型，
@@ -4883,45 +6199,89 @@
           <label class="field"><span>部署名（可选）</span><input type="text" data-field="deployment" placeholder="留空则用默认模型作部署名" value="${escapeAttr(p.deployment || "")}"/></label>
         ` : "";
         body.innerHTML = `
-          <label class="field"><span>显示名称</span><input type="text" data-field="label" value="${escapeAttr(p.label || "")}"/></label>
-          <label class="field required"><span>Base URL</span><input type="text" data-field="baseUrl" placeholder="${phBase}" value="${escapeAttr(p.baseUrl || "")}"/></label>
-          <label class="field required"><span>API Key</span><input type="password" data-field="apiKey" placeholder="${phKey}" value="${escapeAttr(p.apiKey || "")}"/></label>
-          <label class="field required"><span>默认模型</span>
-            <div class="field-with-picker">
-              <input type="text" data-field="defaultModel" placeholder="${phModel}" value="${escapeAttr(p.defaultModel || "")}"/>
-              ${chatModelsPicker}
-            </div>
-            ${chatModelsHint}
-          </label>
-          ${azureExtra}
+          <div class="provider-form-grid">
+            <label class="field"><span>显示名称</span><input type="text" data-field="label" placeholder="给这个渠道起个好记的名字" value="${escapeAttr(p.label || "")}"/></label>
+            <label class="field required"><span>Base URL</span><input type="text" data-field="baseUrl" placeholder="${phBase}" value="${escapeAttr(p.baseUrl || "")}"/></label>
+            <label class="field required provider-field-full"><span>API Key</span><input type="password" data-field="apiKey" placeholder="${phKey}" value="${escapeAttr(p.apiKey || "")}"/></label>
+            <label class="field required provider-field-full"><span>默认模型</span>
+              <div class="field-with-picker">
+                <input type="text" data-field="defaultModel" placeholder="${phModel}" value="${escapeAttr(p.defaultModel || "")}"/>
+                ${chatModelsPicker}
+                ${inlineFetchBtn}
+              </div>
+              ${chatModelsHint}
+            </label>
+            ${azureExtra}
+          </div>
         `;
       }
 
-      // codex/anthropic/openai-official 是内置条目不让删；用户加的可以删
+      // 统一编辑器底栏：左侧「测试对话 + 自动保存状态」，右侧「删除（非内置）+ 收起」
       const isBuiltin = ["codex", "anthropic", "openai-official"].includes(p.id);
-      if (!isBuiltin) {
-        const actions = document.createElement("div");
-        actions.className = "chat-provider-card-actions";
-        const delBtn = document.createElement("button");
-        delBtn.type = "button";
-        delBtn.className = "danger-btn";
-        delBtn.textContent = "删除";
-        delBtn.addEventListener("click", () => {
-          if (!confirm(i18nT("确定删除 {name}？", { name: p.label || p.id }))) return;
-          currentSettings.chatProviders.splice(idx, 1);
-          persistSettings();
-          renderChatProvidersList();
-          populateModelSelector(els.modelSelect?.value);
-        });
-        actions.appendChild(delBtn);
-        body.appendChild(actions);
-      }
+      const actions = document.createElement("div");
+      actions.className = "chat-provider-card-actions provider-editor-footer";
+      actions.innerHTML = `
+        <div class="provider-editor-actions-left">
+          <button type="button" class="ghost-btn compact-btn" data-role="test-inline">测试对话</button>
+          <span class="provider-editor-save-hint" data-role="save-state" aria-live="polite">修改自动保存</span>
+        </div>
+        <div class="provider-editor-actions-right">
+          ${isBuiltin ? "" : `<button type="button" class="danger-btn" data-role="delete-inline">删除</button>`}
+          <button type="button" class="ghost-btn compact-btn" data-role="collapse-inline">收起</button>
+        </div>
+      `;
+      actions.querySelector('[data-role="test-inline"]')?.addEventListener("click", async () => {
+        applyChatProviderCardEdits(card, p);
+        persistSettings();
+        await testSpecificProvider(p);
+      });
+      actions.querySelector('[data-role="collapse-inline"]')?.addEventListener("click", () => {
+        card.classList.remove("expanded");
+      });
+      actions.querySelector('[data-role="delete-inline"]')?.addEventListener("click", () => {
+        if (!confirm(i18nT("确定删除 {name}？", { name: p.label || p.id }))) return;
+        currentSettings.chatProviders.splice(idx, 1);
+        persistSettings();
+        renderChatProvidersList();
+        populateModelSelector(els.modelSelect?.value);
+      });
+      body.appendChild(actions);
 
-      // 输入变化实时写回内存（不立即 persist，避免每键击都写 localStorage）
+      body.querySelector('[data-role="fetch-models-inline"]')?.addEventListener("click", async () => {
+        applyChatProviderCardEdits(card, p);
+        persistSettings();
+        await fetchSpecificProviderModels(p);
+      });
+
+      const flashSaved = () => {
+        const st = actions.querySelector('[data-role="save-state"]');
+        if (!st) return;
+        st.textContent = "已自动保存";
+        st.classList.add("is-saved");
+        clearTimeout(st._saveTimer);
+        st._saveTimer = setTimeout(() => {
+          st.classList.remove("is-saved");
+          st.textContent = "修改自动保存";
+        }, 1800);
+      };
+
+      // 输入实时同步卡片标题与地址预览，失焦/change 时自动持久化
       body.querySelectorAll("input").forEach((inp) => {
+        if (inp.dataset.field === "label" || inp.dataset.field === "baseUrl") {
+          inp.addEventListener("input", () => {
+            if (inp.dataset.field === "label") {
+              const titleEl = card.querySelector(".chat-provider-card-label");
+              if (titleEl) titleEl.textContent = inp.value.trim() || p.id;
+            } else {
+              const epEl = card.querySelector(".chat-provider-card-endpoint");
+              if (epEl) epEl.textContent = providerEndpointText({ type: p.type, baseUrl: inp.value.trim() });
+            }
+          });
+        }
         inp.addEventListener("change", () => {
           applyChatProviderCardEdits(card, p);
           persistSettings();
+          flashSaved();
         });
       });
 
@@ -4965,71 +6325,76 @@
 
   function renderLocalModelGuideSlot() {
     if (!els.localModelGuideSlot) return;
-    els.localModelGuideSlot.innerHTML = renderLocalModelGuideHtml();
+    const slot = els.localModelGuideSlot;
+    slot.innerHTML = renderLocalModelGuideHtml();
+    slot.querySelector("button")?.addEventListener("click", openLocalModelGuide);
   }
 
-  // 本地模型选型建议 HTML —— 给 Ollama / LM Studio / vLLM 这类本地端点用。
-  // 说明开源模型在 tool calling / 多模态两条插件强依赖的能力上的现实差距，
-  // 帮用户避开"装上了但插件用不起来"的坑。
   function renderLocalModelGuideHtml() {
-    return `
-      <details class="local-model-guide">
-        <summary>本地模型选型建议（务必看一眼）</summary>
-        <div class="local-model-guide-body">
-          <p class="muted" style="margin:6px 0 8px;">文小舟深度依赖<b>工具调用 (function calling)</b>来操作文档；图片识别 / 截图分析依赖<b>多模态 (vision)</b>。多数开源模型至少缺一项，挑错了"配上能聊天但用不了功能"。</p>
+    return `<button type="button" class="local-guide-link">${escapeHtml(i18nT("使用本地模型？查看配置指南"))}</button>`;
+  }
 
-          <p style="margin:8px 0 4px;"><b>✓ 推荐配置（工具调用稳定，部分带视觉）</b></p>
-          <ul style="margin:2px 0 8px 18px; padding:0; line-height:1.6;">
-            <li><code>qwen2.5:7b-instruct</code> / <code>qwen2.5:14b-instruct</code> — 原生 function calling，中文好。<b>最低门槛首选</b>。</li>
-            <li><code>qwen2.5:32b-instruct</code> — 工具调用质量最接近 GPT-4o-mini 的开源选项（需 24GB+ 显存）。</li>
-            <li><code>llama3.1:8b</code> / <code>llama3.1:70b</code> — 原生 tools，英文更强。</li>
-            <li><code>mistral-nemo:12b</code> / <code>mistral-small</code> — 原生 tools，速度好。</li>
-            <li>视觉 + 工具：<code>qwen2.5-vl:7b</code>（截图理解 + 工具调用都有，推荐）、<code>llama3.2-vision:11b</code>（仅英文场景）。</li>
-            <li>偏代码：<code>deepseek-coder-v2:16b</code>、<code>qwen2.5-coder:7b</code>。</li>
-          </ul>
-
-          <p style="margin:8px 0 4px;"><b>✗ 不建议（工具调用不稳定或不支持，插件多数功能用不了）</b></p>
-          <ul style="margin:2px 0 8px 18px; padding:0; line-height:1.6;">
-            <li><code>gemma2</code> / <code>gemma3</code> 全系 — Google 系列原生不带 function calling，靠模板模拟成功率低。</li>
-            <li><code>phi-3</code> / <code>phi-3.5</code> — Microsoft 早期版本，tool 输出格式经常崩。</li>
-            <li>任意 <b>≤3B 参数</b> 的模型 — 工具调用普遍不靠谱（含 qwen2.5:0.5b/1.5b/3b、llama3.2:1b/3b、phi3:mini）。</li>
-            <li>任何 <b>非 instruct/chat 后缀</b> 的 base 模型（如 <code>llama3:8b-text</code>、<code>qwen:7b</code> 无后缀）— 没经过对话微调，根本不会调工具。</li>
-            <li><code>codellama</code> / <code>starcoder2</code> — 纯代码补全模型，不调工具。</li>
-            <li>纯文本模型 + 期望视觉：所有不带 <code>-vl</code> / <code>-vision</code> / <code>-v</code> 后缀的模型都不能识图，不要往里塞截图。</li>
-          </ul>
-
-          <p style="margin:8px 0 4px;"><b>常见组合 = 显存预算</b></p>
-          <ul style="margin:2px 0 8px 18px; padding:0; line-height:1.6;">
-            <li>6 GB 显存：<code>qwen2.5:7b-instruct-q4</code> 勉强够，能调工具但慢。</li>
-            <li>12 GB 显存：<code>qwen2.5:14b-instruct-q4</code> 或 <code>qwen2.5-vl:7b</code>，是甜点档。</li>
-            <li>24 GB+ 显存：<code>qwen2.5:32b</code> 或 <code>llama3.1:70b-q4</code>，质量最接近商用 API。</li>
-            <li>纯 CPU / 集显：建议挂在线 API，本地跑 7B 也要十几秒/次。</li>
-          </ul>
-
-          <p class="muted" style="margin:8px 0 0;">拉模型：<code>ollama pull qwen2.5:7b-instruct</code>。Ollama 模型仓库：ollama.com/library。</p>
-        </div>
-      </details>
-    `;
+  function openLocalModelGuide() {
+    document.getElementById("localModelGuideModal")?.remove();
+    const overlay = document.createElement("div");
+    overlay.id = "localModelGuideModal";
+    overlay.className = "modal-overlay local-guide-overlay";
+    overlay.setAttribute("role", "dialog");
+    overlay.setAttribute("aria-modal", "true");
+    overlay.setAttribute("aria-labelledby", "localGuideTitle");
+    const steps = [
+      ["连接服务", "先启动本地推理服务，再添加兼容供应商并填写服务地址。服务地址与认证要求以你的部署配置为准。"],
+      ["选择模型", "拉取模型列表并选择默认模型。普通聊天需要文本生成，操作文档需要工具调用，分析截图需要图片输入。"],
+      ["验证能力", "先在供应商卡片点击测试对话。聊天成功仅代表对话连通；工具调用与图片理解需要分别验证。"]
+    ];
+    overlay.innerHTML = `<div class="modal-card local-guide-card"><header class="modal-header"><h3 id="localGuideTitle">${escapeHtml(i18nT("本地模型配置指南"))}</h3><button type="button" class="modal-close" aria-label="${escapeAttr(i18nT("关闭"))}">×</button></header><div class="local-guide-body"><ol>${steps.map(([title, text]) => `<li><h4>${escapeHtml(i18nT(title))}</h4><p>${escapeHtml(i18nT(text))}</p></li>`).join("")}</ol><p class="field-tip">${escapeHtml(i18nT("模型能力取决于具体版本、服务端模板与部署配置，不能仅凭名称后缀判断。显存需求也受量化和上下文长度影响。"))}</p></div></div>`;
+    const previous = document.activeElement;
+    const onKey = (event) => { if (event.key === "Escape") close(); };
+    const close = () => { overlay.remove(); document.removeEventListener("keydown", onKey); previous?.focus(); };
+    overlay.querySelector(".modal-close").addEventListener("click", close);
+    overlay.addEventListener("click", (event) => { if (event.target === overlay) close(); });
+    document.addEventListener("keydown", onKey);
+    document.body.appendChild(overlay);
+    overlay.querySelector(".modal-close").focus();
   }
 
   // ---- 预设供应商选单 ----
   function openPresetPicker() {
+    const search = document.getElementById("presetPickerSearch");
+    if (search) {
+      search.value = "";
+      search.oninput = renderPresetPicker;
+    }
+    renderPresetPicker();
+    els.presetPickerModal?.classList.remove("hidden");
+    search?.focus();
+  }
+  function renderPresetPicker() {
     const known = global.WpsAiProviderRegistry?.KNOWN_CHAT_PROVIDERS || [];
+    const query = (document.getElementById("presetPickerSearch")?.value || "").trim().toLowerCase();
+    const filtered = known.filter((preset) => `${preset.label} ${preset.baseUrl || ""} ${preset.type}`.toLowerCase().includes(query));
     els.presetPickerList.innerHTML = "";
-    known.forEach((preset) => {
-      const item = document.createElement("div");
+    filtered.forEach((preset) => {
+      const item = document.createElement("button");
+      item.type = "button";
       item.className = "preset-list-item";
+      const method = preset.type === "codex" ? "使用 ChatGPT 账号登录" : preset.baseUrl ? (preset.id === "ollama" ? "连接本地模型服务" : "使用 API Key 连接") : "填写服务地址与 API Key";
       item.innerHTML = `
-        <span class="preset-list-item-label">${escapeHtml(preset.label)}</span>
-        <span class="preset-list-item-url">${escapeHtml(preset.baseUrl || "(OAuth)")}</span>
+        <span class="preset-list-item-brand">${providerLogoHtml(preset)}</span>
+        <span class="preset-list-item-content">
+          <span class="preset-list-item-label">${escapeHtml(preset.label)}</span>
+          <span class="preset-list-item-method">${escapeHtml(method)}</span>
+        </span>
+        <span class="preset-list-item-url" title="${escapeHtml(preset.baseUrl || "")}">${escapeHtml(preset.baseUrl || (preset.type === "codex" ? "无需填写 API Key" : "自定义服务地址"))}</span>
       `;
       item.addEventListener("click", () => addChatProviderFromPreset(preset));
       els.presetPickerList.appendChild(item);
     });
-    els.presetPickerModal?.classList.remove("hidden");
+    document.getElementById("presetPickerEmpty")?.classList.toggle("hidden", filtered.length > 0);
   }
   function closePresetPicker() {
     els.presetPickerModal?.classList.add("hidden");
+    document.getElementById("addChatProviderBtn")?.focus();
   }
   function addChatProviderFromPreset(preset) {
     // 生成不重名 id：如果列表里已经有同 id 的，追加 -2/-3/...
@@ -5063,9 +6428,22 @@
 
   // ---------------- Image providers (多渠道，互斥启用) ----------------
 
-  // 把 currentSettings.imageProviders 渲染成卡片列表。复用 chat-provider-card 样式。
+  function imageProviderEndpointText(provider) {
+    const baseUrl = String(provider?.baseUrl || "").trim();
+    if (!baseUrl) return provider?.type === "boogu" ? "本地服务地址待填写" : i18nT("待填写服务地址");
+    return baseUrl.replace(/^https?:\/\//i, "").replace(/\/$/, "");
+  }
+
+  function imageProviderModelSummary(provider) {
+    const count = Array.isArray(imageModelsByProvider[provider?.id]) ? imageModelsByProvider[provider.id].length : 0;
+    if (count) return i18nT("{n} 个模型", { n: count });
+    return String(provider?.model || "").trim() || "待配置模型";
+  }
+
+  // 把 currentSettings.imageProviders 渲染成品牌化渠道目录。
   // 启用一条会自动关闭其它条目 —— 同一时刻仅一条 enabled=true。
   function renderImageProvidersList() {
+    global.WpsAiProviderRegistry.syncCodexImageProviders(currentSettings);
     const wrap = els.imageProvidersList;
     if (!wrap) return;
     const expandedImageProviderIds = new Set(
@@ -5077,20 +6455,31 @@
     const list = currentSettings.imageProviders || [];
     list.forEach((p, idx) => {
       const card = document.createElement("div");
-      card.className = "chat-provider-card" + (p.enabled ? "" : " disabled");
+      card.className = "chat-provider-card image-provider-card" + (p.enabled ? " enabled" : " disabled");
       card.dataset.imageProviderId = p.id;
       if (expandedImageProviderIds.has(p.id)) card.classList.add("expanded");
 
       const head = document.createElement("div");
       head.className = "chat-provider-card-head";
       head.innerHTML = `
-        <span class="chat-provider-card-label">${escapeHtml(p.label || p.id)}</span>
-        <span class="chat-provider-card-type">${escapeHtml(p.type)}</span>
+        ${providerLogoHtml({ id: p.id, label: p.label || p.type, type: p.type })}
+        <div class="chat-provider-card-main">
+          <div class="chat-provider-card-title-row">
+            <span class="chat-provider-card-label">${escapeHtml(p.label || p.id)}</span>
+            <span class="chat-provider-card-type">${escapeHtml(p.type)}</span>
+          </div>
+          <span class="chat-provider-card-endpoint">${escapeHtml(imageProviderEndpointText(p))}</span>
+        </div>
+        <div class="chat-provider-card-status">
+          ${providerHealthDotHtml(p.id)}
+          <span data-role="state">${escapeHtml(i18nT(p.enabled ? "已启用" : "未启用"))}</span>
+          <span class="chat-provider-card-model-count" title="${escapeAttr(imageProviderModelSummary(p))}">${escapeHtml(imageProviderModelSummary(p))}</span>
+        </div>
         <label class="chat-provider-card-toggle">
           <input type="checkbox" data-role="toggle" ${p.enabled ? "checked" : ""}/>
-          <span>启用</span>
+          <span>${escapeHtml(i18nT("启用"))}</span>
         </label>
-        <button type="button" class="card-action-btn" data-role="test" title="${escapeAttr(p.type === "boogu" ? "测试连通性" : "测试此渠道（拉取模型列表）")}" aria-label="测试">
+        <button type="button" class="card-action-btn" data-role="test" title="${escapeAttr(p.type === "boogu" ? "测试连通性" : (p.type === "jimeng" ? "测试配置（校验 AK/SK）" : "测试此渠道（拉取模型列表）"))}" aria-label="测试">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
           </svg>
@@ -5098,7 +6487,7 @@
         <span class="chat-provider-card-chev">▾</span>
       `;
       head.addEventListener("click", (ev) => {
-        if (ev.target.closest('[data-role="toggle"], [data-role="test"]')) return;
+        if (ev.target.closest('[data-role="toggle"], .chat-provider-card-toggle, [data-role="test"]')) return;
         card.classList.toggle("expanded");
       });
       head.querySelector('[data-role="toggle"]').addEventListener("change", (ev) => {
@@ -5122,29 +6511,70 @@
       body.className = "chat-provider-card-body";
       body.innerHTML = renderImageProviderBody(p);
 
-      // 内置 id（toapis / codex-bridge / openai / openrouter / boogu）不让删；用户加的可以删
-      const isBuiltin = ["toapis", "codex-bridge", "openai", "openrouter", "boogu"].includes(p.id);
-      if (!isBuiltin) {
-        const actions = document.createElement("div");
-        actions.className = "chat-provider-card-actions";
-        const delBtn = document.createElement("button");
-        delBtn.type = "button";
-        delBtn.className = "danger-btn";
-        delBtn.textContent = "删除";
-        delBtn.addEventListener("click", () => {
-          if (!confirm(i18nT("确定删除 {name}？", { name: p.label || p.id }))) return;
-          currentSettings.imageProviders.splice(idx, 1);
-          persistSettings();
-          renderImageProvidersList();
-        });
-        actions.appendChild(delBtn);
-        body.appendChild(actions);
-      }
+      // 统一编辑器底栏：左侧「测试渠道 + 自动保存状态」，右侧「删除（非内置）+ 收起」
+      const isBuiltin = ["toapis", "codex-bridge", "openai", "openrouter", "boogu", "volc-seedream", "jimeng"].includes(p.id);
+      const actions = document.createElement("div");
+      actions.className = "chat-provider-card-actions provider-editor-footer";
+      actions.innerHTML = `
+        <div class="provider-editor-actions-left">
+          <button type="button" class="ghost-btn compact-btn" data-role="test-inline">${escapeHtml(p.type === "boogu" ? "测试连通性" : (p.type === "jimeng" ? "校验配置" : "测试渠道"))}</button>
+          <span class="provider-editor-save-hint" data-role="save-state" aria-live="polite">修改自动保存</span>
+        </div>
+        <div class="provider-editor-actions-right">
+          ${isBuiltin ? "" : `<button type="button" class="danger-btn" data-role="delete-inline">删除</button>`}
+          <button type="button" class="ghost-btn compact-btn" data-role="collapse-inline">收起</button>
+        </div>
+      `;
+      actions.querySelector('[data-role="test-inline"]')?.addEventListener("click", async () => {
+        applyImageProviderCardEdits(card, p);
+        persistSettings();
+        await testImageProviderEntry(p);
+      });
+      actions.querySelector('[data-role="collapse-inline"]')?.addEventListener("click", () => {
+        card.classList.remove("expanded");
+      });
+      actions.querySelector('[data-role="delete-inline"]')?.addEventListener("click", () => {
+        if (!confirm(i18nT("确定删除 {name}？", { name: p.label || p.id }))) return;
+        currentSettings.imageProviders.splice(idx, 1);
+        persistSettings();
+        renderImageProvidersList();
+      });
+      body.appendChild(actions);
+
+      body.querySelector('[data-role="fetch-image-models-inline"]')?.addEventListener("click", async () => {
+        applyImageProviderCardEdits(card, p);
+        persistSettings();
+        await testImageProviderEntry(p);
+      });
+
+      const flashImgSaved = () => {
+        const st = actions.querySelector('[data-role="save-state"]');
+        if (!st) return;
+        st.textContent = "已自动保存";
+        st.classList.add("is-saved");
+        clearTimeout(st._saveTimer);
+        st._saveTimer = setTimeout(() => {
+          st.classList.remove("is-saved");
+          st.textContent = "修改自动保存";
+        }, 1800);
+      };
 
       body.querySelectorAll("input, select").forEach((inp) => {
+        if (inp.dataset.field === "label" || inp.dataset.field === "baseUrl") {
+          inp.addEventListener("input", () => {
+            if (inp.dataset.field === "label") {
+              const titleEl = card.querySelector(".chat-provider-card-label");
+              if (titleEl) titleEl.textContent = inp.value.trim() || p.id;
+            } else {
+              const epEl = card.querySelector(".chat-provider-card-endpoint");
+              if (epEl) epEl.textContent = imageProviderEndpointText({ type: p.type, baseUrl: inp.value.trim() });
+            }
+          });
+        }
         inp.addEventListener("change", () => {
           applyImageProviderCardEdits(card, p);
           persistSettings();
+          flashImgSaved();
         });
       });
 
@@ -5169,54 +6599,119 @@
   }
 
   function renderImageProviderBody(p) {
+    if (p.type === "codex-oauth") return `<p class="field-tip">${escapeHtml(i18nT("从聊天模型同步，复用 Codex OAuth 授权，无需填写 API Key。"))}</p><label class="field required"><span>${escapeHtml(i18nT("生图模型 ID"))}</span><input type="text" data-field="model" value="${escapeAttr(p.model || "")}" placeholder="${escapeAttr(i18nT("填写支持生图的模型 ID"))}" /></label><small class="field-tip">${escapeHtml(i18nT("独立于聊天默认模型，同步授权不会覆盖此项。"))}</small>`;
     const cachedImageModels = imageModelsByProvider[p.id] || [];
     const imageModelsPicker = buildModelPickerHtml(cachedImageModels, p.model);
     const imageModelsHint = cachedImageModels.length
-      ? `<small class="field-tip">从下拉选中即填进左侧输入框。可手动输入未列出的模型。</small>`
-      : `<small class="field-tip">点右上角 ⚡ 测试渠道后，这里会出现"模型下拉"。</small>`;
+      ? `<small class="field-tip">可从下拉选择已拉取的 ${cachedImageModels.length} 个模型，也可直接输入自定义 ID。</small>`
+      : `<small class="field-tip">填好地址和 Key 后，点右侧「拉取模型」测试渠道并获取列表。</small>`;
+    const inlineImgFetchBtn = `<button type="button" class="ghost-btn compact-btn provider-inline-fetch-btn" data-role="fetch-image-models-inline">拉取模型</button>`;
 
     if (p.type === "codex-bridge") {
       return `
-        <label class="field"><span>显示名称</span><input type="text" data-field="label" value="${escapeAttr(p.label || "")}"/></label>
-        <label class="field required"><span>Base URL</span><input type="text" data-field="baseUrl" placeholder="https://your-sub2api.example.com/v1" value="${escapeAttr(p.baseUrl || "")}"/></label>
-        <label class="field required"><span>API Key</span><input type="password" data-field="apiKey" placeholder="sk-..." value="${escapeAttr(p.apiKey || "")}"/></label>
-        <label class="field required"><span>模型</span>
-          <div class="field-with-picker">
-            <input type="text" data-field="model" placeholder="gpt-image-1" value="${escapeAttr(p.model || "")}"/>
-            ${imageModelsPicker}
-          </div>
-          ${imageModelsHint}
-        </label>
+        <div class="provider-form-grid">
+          <label class="field"><span>显示名称</span><input type="text" data-field="label" value="${escapeAttr(p.label || "")}"/></label>
+          <label class="field required"><span>Base URL</span><input type="text" data-field="baseUrl" placeholder="https://your-sub2api.example.com/v1" value="${escapeAttr(p.baseUrl || "")}"/></label>
+          <label class="field required provider-field-full"><span>API Key</span><input type="password" data-field="apiKey" placeholder="sk-..." value="${escapeAttr(p.apiKey || "")}"/></label>
+          <label class="field required provider-field-full"><span>模型</span>
+            <div class="field-with-picker">
+              <input type="text" data-field="model" placeholder="gpt-image-1" value="${escapeAttr(p.model || "")}"/>
+              ${imageModelsPicker}
+              ${inlineImgFetchBtn}
+            </div>
+            ${imageModelsHint}
+          </label>
+        </div>
       `;
     }
     if (p.type === "openai") {
       return `
-        <label class="field"><span>显示名称</span><input type="text" data-field="label" value="${escapeAttr(p.label || "")}"/></label>
-        <label class="field required"><span>Base URL</span><input type="text" data-field="baseUrl" placeholder="https://api.openai.com/v1" value="${escapeAttr(p.baseUrl || "")}"/></label>
-        <label class="field required"><span>API Key</span><input type="password" data-field="apiKey" placeholder="sk-..." value="${escapeAttr(p.apiKey || "")}"/></label>
-        <label class="field required"><span>模型</span>
-          <div class="field-with-picker">
-            <input type="text" data-field="model" placeholder="gpt-image-1" value="${escapeAttr(p.model || "")}"/>
-            ${imageModelsPicker}
-          </div>
-          ${imageModelsHint}
-          <small class="field-tip">官方支持：gpt-image-1（推荐，需组织验证）/ dall-e-3 / dall-e-2。国内网络需保证 api.openai.com 可达。</small>
-        </label>
+        <div class="provider-form-grid">
+          <label class="field"><span>显示名称</span><input type="text" data-field="label" value="${escapeAttr(p.label || "")}"/></label>
+          <label class="field required"><span>Base URL</span><input type="text" data-field="baseUrl" placeholder="https://api.openai.com/v1" value="${escapeAttr(p.baseUrl || "")}"/></label>
+          <label class="field required provider-field-full"><span>API Key</span><input type="password" data-field="apiKey" placeholder="sk-..." value="${escapeAttr(p.apiKey || "")}"/></label>
+          <label class="field required provider-field-full"><span>模型</span>
+            <div class="field-with-picker">
+              <input type="text" data-field="model" placeholder="gpt-image-1" value="${escapeAttr(p.model || "")}"/>
+              ${imageModelsPicker}
+              ${inlineImgFetchBtn}
+            </div>
+            ${imageModelsHint}
+            <small class="field-tip">官方支持：gpt-image-1（推荐，需组织验证）/ dall-e-3 / dall-e-2。国内网络需保证 api.openai.com 可达。</small>
+          </label>
+        </div>
       `;
     }
     if (p.type === "openrouter") {
       return `
-        <label class="field"><span>显示名称</span><input type="text" data-field="label" value="${escapeAttr(p.label || "")}"/></label>
-        <label class="field required"><span>Base URL</span><input type="text" data-field="baseUrl" placeholder="https://openrouter.ai/api/v1" value="${escapeAttr(p.baseUrl || "")}"/></label>
-        <label class="field required"><span>API Key</span><input type="password" data-field="apiKey" placeholder="sk-or-..." value="${escapeAttr(p.apiKey || "")}"/></label>
-        <label class="field required"><span>模型</span>
-          <div class="field-with-picker">
-            <input type="text" data-field="model" placeholder="google/gemini-2.5-flash-image" value="${escapeAttr(p.model || "")}"/>
-            ${imageModelsPicker}
-          </div>
-          ${imageModelsHint}
-          <small class="field-tip">需选支持图像输出的模型（如 google/gemini-2.5-flash-image）。生图走 chat 接口，比例由提示词控制，不支持 mask 涂抹。</small>
-        </label>
+        <div class="provider-form-grid">
+          <label class="field"><span>显示名称</span><input type="text" data-field="label" value="${escapeAttr(p.label || "")}"/></label>
+          <label class="field required"><span>Base URL</span><input type="text" data-field="baseUrl" placeholder="https://openrouter.ai/api/v1" value="${escapeAttr(p.baseUrl || "")}"/></label>
+          <label class="field required provider-field-full"><span>API Key</span><input type="password" data-field="apiKey" placeholder="sk-or-..." value="${escapeAttr(p.apiKey || "")}"/></label>
+          <label class="field required provider-field-full"><span>模型</span>
+            <div class="field-with-picker">
+              <input type="text" data-field="model" placeholder="google/gemini-2.5-flash-image" value="${escapeAttr(p.model || "")}"/>
+              ${imageModelsPicker}
+              ${inlineImgFetchBtn}
+            </div>
+            ${imageModelsHint}
+            <small class="field-tip">需选支持图像输出的模型（如 google/gemini-2.5-flash-image）。生图走 chat 接口，比例由提示词控制，不支持 mask 涂抹。</small>
+          </label>
+        </div>
+      `;
+    }
+    if (p.type === "volc-seedream") {
+      const sizeOpts = [
+        ["1K", "1K（标清/快速）"], ["2K", "2K（推荐）"], ["4K", "4K（超清）"]
+      ];
+      const curSize = String(p.defaultSize || "2K").toUpperCase();
+      const sizeSelect = sizeOpts.map(([v, lbl]) => `<option value="${v}"${v === curSize ? " selected" : ""}>${escapeHtml(lbl)}</option>`).join("");
+      return `
+        <div class="provider-form-grid">
+          <label class="field"><span>显示名称</span><input type="text" data-field="label" value="${escapeAttr(p.label || "")}"/></label>
+          <label class="field required"><span>Base URL</span><input type="text" data-field="baseUrl" placeholder="https://ark.cn-beijing.volces.com/api/v3" value="${escapeAttr(p.baseUrl || "")}"/></label>
+          <label class="field required provider-field-full"><span>API Key</span><input type="password" data-field="apiKey" placeholder="火山方舟 API Key" value="${escapeAttr(p.apiKey || "")}"/></label>
+          <label class="field required provider-field-full"><span>模型 / 接入点 ID</span>
+            <div class="field-with-picker">
+              <input type="text" data-field="model" placeholder="doubao-seedream-4-0-250828" value="${escapeAttr(p.model || "")}"/>
+              ${imageModelsPicker}
+              ${inlineImgFetchBtn}
+            </div>
+            ${imageModelsHint}
+          </label>
+          <label class="field"><span>默认分辨率档位</span><select data-field="defaultSize">${sizeSelect}</select></label>
+          <label class="field-row provider-field-align-end"><input type="checkbox" data-field="watermark" ${p.watermark ? "checked" : ""}/><span>保留「AI 生成」水印</span></label>
+          <small class="field-tip provider-field-full">国内直连火山方舟 Ark（兼容 OpenAI 协议）。模型可填已开通的 <code>doubao-seedream-4-0-250828</code> / <code>doubao-seedream-5-0-*</code> / <code>doubao-seedream-3-0-t2i-250415</code> 或推理接入点 <code>ep-xxx</code>。4.0+ 支持文字引导改图/抠图（不支持 mask 局部涂抹）。</small>
+        </div>
+      `;
+    }
+    if (p.type === "jimeng") {
+      const reqKeyOpts = [
+        ["jimeng_t2i_v40", "即梦 4.0（jimeng_t2i_v40，推荐）"],
+        ["jimeng_t2i_v31", "即梦 3.1（jimeng_t2i_v31）"],
+        ["jimeng_t2i_v30", "即梦 3.0（jimeng_t2i_v30）"]
+      ];
+      const curModel = String(p.model || "jimeng_t2i_v40").trim();
+      const hasPreset = reqKeyOpts.some(([v]) => v === curModel);
+      const reqKeySelect = reqKeyOpts.map(([v, lbl]) => `<option value="${v}"${v === curModel ? " selected" : ""}>${escapeHtml(lbl)}</option>`).join("")
+        + (hasPreset ? "" : `<option value="${escapeAttr(curModel)}" selected>${escapeHtml(curModel)}</option>`);
+      const resOpts = [
+        ["1K", "1K（标清/快速）"], ["2K", "2K（推荐）"], ["4K", "4K（仅 4.0）"]
+      ];
+      const curRes = String(p.defaultResolution || "2K").toUpperCase();
+      const resSelect = resOpts.map(([v, lbl]) => `<option value="${v}"${v === curRes ? " selected" : ""}>${escapeHtml(lbl)}</option>`).join("");
+      return `
+        <div class="provider-form-grid">
+          <label class="field"><span>显示名称</span><input type="text" data-field="label" value="${escapeAttr(p.label || "")}"/></label>
+          <label class="field required"><span>Base URL</span><input type="text" data-field="baseUrl" placeholder="https://visual.volcengineapi.com" value="${escapeAttr(p.baseUrl || "")}"/></label>
+          <label class="field"><span>Region</span><input type="text" data-field="region" placeholder="cn-north-1" value="${escapeAttr(p.region || "cn-north-1")}"/></label>
+          <label class="field required"><span>AccessKey ID (AK)</span><input type="text" data-field="accessKey" placeholder="AKLT..." value="${escapeAttr(p.accessKey || "")}"/></label>
+          <label class="field required provider-field-full"><span>SecretAccessKey (SK)</span><input type="password" data-field="secretKey" placeholder="火山引擎 SecretAccessKey" value="${escapeAttr(p.secretKey || "")}"/></label>
+          <label class="field required"><span>模型版本（req_key）</span><select data-field="model">${reqKeySelect}</select></label>
+          <label class="field"><span>默认分辨率档位</span><select data-field="defaultResolution">${resSelect}</select></label>
+          <label class="field-row provider-field-full"><input type="checkbox" data-field="watermark" ${p.watermark ? "checked" : ""}/><span>保留「AI 生成」水印</span></label>
+          <small class="field-tip provider-field-full">火山引擎视觉智能「即梦 AI」官方接口，使用 AK/SK（HMAC-SHA256 V4 签名），通过本地代理 <code>/jimeng-request</code> 自动签名转发。<strong>当前仅支持文生图，暂不支持抠图 / 图像编辑</strong>。</small>
+        </div>
       `;
     }
     if (p.type === "boogu") {
@@ -5226,25 +6721,30 @@
       const curRes = Number(p.resolution) > 0 ? Number(p.resolution) : 1024;
       const resSelect = resOpts.map(([v, lbl]) => `<option value="${v}"${v === curRes ? " selected" : ""}>${escapeHtml(lbl)}</option>`).join("");
       return `
-        <label class="field"><span>显示名称</span><input type="text" data-field="label" value="${escapeAttr(p.label || "")}"/></label>
-        <label class="field required"><span>Base URL</span><input type="text" data-field="baseUrl" placeholder="http://127.0.0.1:8000/v1" value="${escapeAttr(p.baseUrl || "")}"/></label>
-        <label class="field"><span>默认分辨率</span><select data-field="resolution">${resSelect}</select></label>
-        <label class="field"><span>推理步数</span><input type="number" data-field="steps" min="1" max="50" step="1" placeholder="4" value="${escapeAttr(p.steps != null ? String(p.steps) : "")}"/></label>
-        <small class="field-tip">Boogu Image 本地服务（FastAPI），本地无需 API Key。默认分辨率决定图片整体大小（长边），生图时结合比例自动算出实际宽高并吸附到 512/768/1024/1280/1536/2048 档位；档位越大越慢、越占显存。Turbo 版推荐步数 4。<strong>该渠道只支持生成图片，不支持抠图 / 图像编辑</strong>。</small>
+        <div class="provider-form-grid">
+          <label class="field"><span>显示名称</span><input type="text" data-field="label" value="${escapeAttr(p.label || "")}"/></label>
+          <label class="field required"><span>Base URL</span><input type="text" data-field="baseUrl" placeholder="http://127.0.0.1:8000/v1" value="${escapeAttr(p.baseUrl || "")}"/></label>
+          <label class="field"><span>默认分辨率</span><select data-field="resolution">${resSelect}</select></label>
+          <label class="field"><span>推理步数</span><input type="number" data-field="steps" min="1" max="50" step="1" placeholder="4" value="${escapeAttr(p.steps != null ? String(p.steps) : "")}"/></label>
+          <small class="field-tip provider-field-full">Boogu Image 本地服务（FastAPI），本地无需 API Key。默认分辨率决定图片整体大小（长边），生图时结合比例自动算出实际宽高并吸附到 512/768/1024/1280/1536/2048 档位；档位越大越慢、越占显存。Turbo 版推荐步数 4。<strong>该渠道只支持生成图片，不支持抠图 / 图像编辑</strong>。</small>
+        </div>
       `;
     }
     // toapis（默认）
     return `
-      <label class="field"><span>显示名称</span><input type="text" data-field="label" value="${escapeAttr(p.label || "")}"/></label>
-      <label class="field required"><span>Base URL</span><input type="text" data-field="baseUrl" placeholder="https://toapis.com/v1" value="${escapeAttr(p.baseUrl || "")}"/></label>
-      <label class="field required"><span>API Key</span><input type="password" data-field="apiKey" placeholder="sk-..." value="${escapeAttr(p.apiKey || "")}"/></label>
-      <label class="field required"><span>模型</span>
-        <div class="field-with-picker">
-          <input type="text" data-field="model" placeholder="gpt-image-2" value="${escapeAttr(p.model || "")}"/>
-          ${imageModelsPicker}
-        </div>
-        ${imageModelsHint}
-      </label>
+      <div class="provider-form-grid">
+        <label class="field"><span>显示名称</span><input type="text" data-field="label" value="${escapeAttr(p.label || "")}"/></label>
+        <label class="field required"><span>Base URL</span><input type="text" data-field="baseUrl" placeholder="https://toapis.com/v1" value="${escapeAttr(p.baseUrl || "")}"/></label>
+        <label class="field required provider-field-full"><span>API Key</span><input type="password" data-field="apiKey" placeholder="sk-..." value="${escapeAttr(p.apiKey || "")}"/></label>
+        <label class="field required provider-field-full"><span>模型</span>
+          <div class="field-with-picker">
+            <input type="text" data-field="model" placeholder="gpt-image-2" value="${escapeAttr(p.model || "")}"/>
+            ${imageModelsPicker}
+            ${inlineImgFetchBtn}
+          </div>
+          ${imageModelsHint}
+        </label>
+      </div>
     `;
   }
 
@@ -5287,6 +6787,18 @@
       defaults: { baseUrl: "https://openrouter.ai/api/v1", apiKey: "", model: "google/gemini-2.5-flash-image", useProxy: true }
     },
     {
+      type: "volc-seedream",
+      label: "火山方舟 Seedream (即梦)",
+      desc: "国内直连火山方舟 Ark（API Key）：OpenAI 兼容 /images/generations，支持 Seedream 3.0/4.0/5.x 及文字引导改图。",
+      defaults: { baseUrl: "https://ark.cn-beijing.volces.com/api/v3", apiKey: "", model: "doubao-seedream-4-0-250828", defaultSize: "2K", watermark: false, useProxy: true }
+    },
+    {
+      type: "jimeng",
+      label: "即梦 AI 官方 (火山引擎)",
+      desc: "火山引擎视觉智能即梦官方接口（AK/SK V4 签名）：异步提交+轮询，支持 jimeng_t2i_v40/v31/v30。仅支持文生图。",
+      defaults: { baseUrl: "https://visual.volcengineapi.com", accessKey: "", secretKey: "", region: "cn-north-1", model: "jimeng_t2i_v40", defaultSize: "1:1", defaultResolution: "2K", watermark: false, useProxy: true }
+    },
+    {
       type: "boogu",
       label: "Boogu 本地生图",
       desc: "Boogu Image 本地 FastAPI 服务：OpenAI 风格 /images/generations，本地无需 API Key。只支持生成图片，不支持抠图 / 编辑。",
@@ -5323,41 +6835,101 @@
   function openImageProviderTypePicker(onPick) {
     // 旧实例若没关掉，先清理
     const oldOverlay = document.getElementById("__lingxi_image_type_picker__");
-    if (oldOverlay) try { oldOverlay.remove(); } catch (e) {}
+    if (oldOverlay) {
+      try { oldOverlay.__lingxiClose?.(); } catch (e) {}
+      try { oldOverlay.remove(); } catch (e) {}
+    }
 
     const overlay = document.createElement("div");
     overlay.id = "__lingxi_image_type_picker__";
-    overlay.className = "modal-overlay";
+    overlay.className = "modal-overlay image-provider-picker-modal";
+    overlay.setAttribute("role", "dialog");
+    overlay.setAttribute("aria-modal", "true");
+    overlay.setAttribute("aria-labelledby", "imageProviderPickerTitle");
+    overlay.setAttribute("aria-describedby", "imageProviderPickerDescription");
     overlay.innerHTML = `
-      <div class="modal-card">
+      <div class="modal-card image-provider-picker-card">
         <div class="modal-header">
-          <h3>新增图像生成渠道</h3>
-          <button class="modal-close" type="button" data-act="close" title="关闭">×</button>
+          <div>
+            <h3 id="imageProviderPickerTitle">${escapeHtml(i18nT("新增生图渠道"))}</h3>
+            <p id="imageProviderPickerDescription" class="image-provider-picker-lead">${escapeHtml(i18nT("选择与你的服务相匹配的渠道，之后仍可修改地址和模型。"))}</p>
+          </div>
+          <button class="modal-close" type="button" data-act="close" title="${escapeAttr(i18nT("关闭"))}" aria-label="${escapeAttr(i18nT("关闭"))}">×</button>
         </div>
         <div class="modal-body">
-          <p class="muted" style="margin:0 0 10px">挑一种渠道协议；之后可以在卡片里编辑 baseUrl / apiKey。</p>
-          <div class="preset-list" data-role="list"></div>
+          <div class="image-provider-picker-list" data-role="list" aria-label="${escapeAttr(i18nT("生图渠道列表"))}"></div>
         </div>
+        <footer class="image-provider-picker-footer">${escapeHtml(i18nT("选中后会自动新增一张配置卡，可继续填写 API Key 和模型。"))}</footer>
       </div>
     `;
     const listHost = overlay.querySelector('[data-role="list"]');
+    const trigger = document.getElementById("addImageProviderBtn");
+    let closed = false;
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      document.removeEventListener("keydown", onKeydown, true);
+      try { overlay.remove(); } catch (e) {}
+      try { trigger?.focus(); } catch (e) {}
+    };
+    const onKeydown = (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        close();
+        return;
+      }
+      if (ev.key !== "Tab") return;
+      const focusables = Array.from(overlay.querySelectorAll("button:not([disabled])"));
+      if (!focusables.length) return;
+      const activeIndex = focusables.indexOf(document.activeElement);
+      if (activeIndex < 0) {
+        ev.preventDefault();
+        focusables[0].focus();
+        return;
+      }
+      const nextIndex = ev.shiftKey ? activeIndex - 1 : activeIndex + 1;
+      if (nextIndex < 0 || nextIndex >= focusables.length) {
+        ev.preventDefault();
+        focusables[nextIndex < 0 ? focusables.length - 1 : 0].focus();
+      }
+    };
+    overlay.__lingxiClose = close;
     IMAGE_PROVIDER_TYPES.forEach((preset) => {
-      const item = document.createElement("div");
-      item.className = "preset-list-item";
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "image-provider-option";
+      const connectionType = preset.type === "boogu"
+        ? i18nT("本地服务")
+        : preset.type === "jimeng"
+          ? i18nT("AK/SK 签名 API")
+          : preset.type === "volc-seedream"
+            ? i18nT("火山方舟 API")
+            : preset.type === "codex-bridge"
+              ? i18nT("OpenAI 兼容 API")
+              : preset.type === "openrouter"
+                ? i18nT("聚合 API")
+                : i18nT("远程图像 API");
       item.innerHTML = `
-        <span class="preset-list-item-label">${escapeHtml(preset.label)}</span>
-        <span class="preset-list-item-url">${escapeHtml(preset.desc)}</span>
+        <span class="image-provider-option-brand">${providerLogoHtml({ id: preset.type, label: preset.label, type: preset.type })}</span>
+        <span class="image-provider-option-content">
+          <span class="image-provider-option-name">${escapeHtml(i18nT(preset.label))}</span>
+          <span class="image-provider-option-type">${connectionType}</span>
+          <span class="image-provider-option-description">${escapeHtml(i18nT(preset.desc))}</span>
+        </span>
+        <span class="image-provider-option-arrow" aria-hidden="true">→</span>
       `;
       item.addEventListener("click", () => {
         try { onPick?.(preset); } catch (e) {}
-        try { overlay.remove(); } catch (e) {}
+        close();
       });
       listHost.appendChild(item);
     });
-    const close = () => { try { overlay.remove(); } catch (e) {} };
     overlay.querySelector('[data-act="close"]').addEventListener("click", close);
     overlay.addEventListener("click", (ev) => { if (ev.target === overlay) close(); });
+    document.addEventListener("keydown", onKeydown, true);
     document.body.appendChild(overlay);
+    listHost.querySelector(".image-provider-option")?.focus();
   }
 
   // 直接对某条 entry 做连通测试（GET /models 探活，跟 chatProvider 测试同套路）
@@ -5381,8 +6953,7 @@
     try {
       return { resp: await fetchImageModelsWithProxyMode(entry, false), useProxy: false };
     } catch (directError) {
-      directError.proxyError = proxyError;
-      throw directError;
+      throw combineProxyDirectError(proxyError, directError);
     }
   }
 
@@ -5423,7 +6994,64 @@
     }
   }
 
+  // 即梦 AI 官方接口没有 /models，通过本地代理发送一次带签名的占位 task 查询校验 AK/SK 与连通性。
+  async function testJimengConnectivity(entry) {
+    const name = entry.label || entry.id;
+    if (!entry.accessKey || !entry.secretKey) {
+      showMessage(i18nT("「{name}」缺少 AccessKey ID (AK) 或 SecretAccessKey (SK)。", { name }), "error");
+      return;
+    }
+    const base = global.WpsAiRuntime?.proxyBase?.() || "http://127.0.0.1:3890";
+    setBusy(true);
+    showMessage(i18nT("正在校验「{name}」AK/SK 签名与连通性…", { name }), "info");
+    try {
+      const resp = await fetch(`${base}/jimeng-request`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          baseUrl: entry.baseUrl || "https://visual.volcengineapi.com",
+          region: entry.region || "cn-north-1",
+          service: "cv",
+          action: "CVSync2AsyncGetResult",
+          version: "2022-08-31",
+          accessKey: entry.accessKey,
+          secretKey: entry.secretKey,
+          body: { req_key: entry.model || "jimeng_t2i_v40", task_id: "__lingxi_ping__" }
+        })
+      });
+      const payload = await resp.json().catch(() => ({}));
+      const errMeta = payload.ResponseMetadata?.Error || {};
+      const errCode = String(errMeta.Code || "");
+      const errMsg = String(errMeta.Message || payload.error?.message || payload.error || payload.message || "");
+      if (resp.ok) {
+        const bizCode = Number(payload.code);
+        if (bizCode === 10000 || bizCode === 50430 || bizCode === 50429 || /task.*not.*found|expired|record not found/i.test(errMsg)) {
+          showMessage(i18nT("「{name}」签名校验通过，接口连通正常。", { name }), "success", { duration: 6000 });
+          return;
+        }
+        showMessage(i18nT("「{name}」签名已通过，但返回业务状态 {code}：{msg}", { name, code: payload.code ?? "?", msg: errMsg || "未知" }), "info", { duration: 8000 });
+        return;
+      }
+      if (/SignatureDoesNotMatch|InvalidAccessKeyId|AccessDenied/i.test(errCode + " " + errMsg) || resp.status === 401 || resp.status === 403) {
+        showMessage(i18nT("「{name}」鉴权失败（{code}）：请核对 AccessKey ID / SecretAccessKey 及即梦服务权限。", { name, code: errCode || resp.status }), "error", { duration: 10000 });
+        return;
+      }
+      showMessage(i18nT("「{name}」测试失败（HTTP {status}）：{msg}", { name, status: resp.status, msg: errMsg || "未知错误" }), "error", { duration: 10000 });
+    } catch (err) {
+      showMessage(i18nT("「{name}」连接失败：{err}（请确认本地代理服务正在运行）", { name, err: err?.message || err }), "error", { duration: 10000 });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function testImageProviderEntry(entry) {
+    if (entry.type === "codex-oauth") {
+      try { await global.WpsAiCodexAuthHeaders(); showMessage(i18nT("授权可用，生图权限以实际生成结果为准。"), "success"); }
+      catch (error) { showMessage(error.message, "error"); }
+      return;
+    }
+    // 即梦 AI 官方：无 /models，经本地代理做 AK/SK 签名连通性校验
+    if (entry.type === "jimeng") return testJimengConnectivity(entry);
     // Boogu 本地生图：无 /models、无 API Key，连通性走 /health 单独测
     if (entry.type === "boogu") return testBooguConnectivity(entry);
     if (!entry.baseUrl || !entry.apiKey) {
@@ -5530,7 +7158,7 @@
     const t = global.WpsAiI18n?.t || ((s) => s);
     // 标题/副标题栏已移除（省空间），元素可能不存在——赋值前判空
     if (els.aiPanelTitle) els.aiPanelTitle.textContent = t(meta.title);
-    const modeText = currentSettings?.operationMode === "direct" ? t("直接操作wps") : t("预览确认");
+    const modeText = currentSettings?.operationMode === "direct" ? t("直接操作wps") : t("执行前确认");
     if (els.aiPanelHint) els.aiPanelHint.textContent = `${t(meta.hint)} · ${t("当前模式")}：${modeText}`;
   }
 
@@ -5570,11 +7198,10 @@
     } catch (error) {
       currentHostInfo = { host: "unknown", label: "未知宿主" };
     }
-    // Windows WPS 12.1 may place the WebView behind its ribbon: the first
-    // ~103px of the viewport are present in layout but not actually painted.
-    // Reserve that space only for the native, docked task pane.
+    // Windows WPS 12.1 的停靠窗格在展开功能区时会压住 WebView 顶部，之前固定多留 111px。
+    // 表格实测没有遮挡，预留反而变成一大块空白，所以只给 Writer 留（Windows 上 Writer 走独立浮窗，基本用不到）。
     const isNativeWindowsPane = /Win/i.test(navigator.platform || "")
-      && ["wps", "et", "wpp", "pdf"].includes(currentHostInfo.host)
+      && currentHostInfo.host === "wps"
       && !(new URLSearchParams(window.location.search).get("pane") === "dialog")
       && !window.location.search.includes("mode=");
     document.documentElement.classList.toggle("wps-docked-pane-inset", isNativeWindowsPane);
@@ -5590,13 +7217,9 @@
     if (els.chatContextActions) {
       els.chatContextActions.classList.toggle("hidden", !isWpp);
     }
-    // 修订模式开关只在 WPS 文字显示（表格/演示无原生修订）
-    if (els.reviseModeBar) {
-      const isWps = currentHostInfo.host === "wps";
-      els.reviseModeBar.classList.toggle("hidden", !isWps);
-      if (isWps && els.reviseModeToggle) els.reviseModeToggle.checked = !!currentSettings?.reviseMode;
-      updateReviseActions(); // 无论什么 host 都调：非 wps / 未开时会隐藏按钮并停掉轮询
-    }
+    // 修订模式开关已挪到「服务配置 → 统一配置 → 工作方式」；输入区只保留接受/回撤快捷按钮。
+    if (els.reviseModeToggle) els.reviseModeToggle.checked = !!currentSettings?.reviseMode;
+    updateReviseActions(); // 无论什么 host 都调：非 wps / 未开时会隐藏按钮并停掉轮询
   }
 
   // ---------------- Chat (Tool Use) ----------------
@@ -5605,9 +7228,9 @@
 
   // 跨模型安全边界：出站历史剥掉供应商特有的工具结构/角色，逻辑在 js/chat/history-sanitize.js
   // （详见该模块注释）。这里留个薄封装 + 兜底，防模块未加载时崩。
-  function sanitizeHistoryForModel(history) {
+  function sanitizeHistoryForModel(history, opts) {
     if (global.WpsAiChatHistory?.sanitizeForModel) {
-      return global.WpsAiChatHistory.sanitizeForModel(history);
+      return global.WpsAiChatHistory.sanitizeForModel(history, opts);
     }
     const ALLOWED = new Set(["user", "assistant", "system"]);
     return (history || [])
@@ -5702,15 +7325,253 @@
     return scope && act;
   }
 
+  // —— 文档/PPT 生成阶段机闸门（WpsAiDocPipeline）——
+  function clearPipelineGateNodes() {
+    try {
+      els.chatStream?.querySelectorAll?.(".tl-pipeline-cards, .tl-pipeline-outline, .tl-pipeline-resume")?.forEach((n) => n.remove());
+    } catch (e) {}
+    try { syncPipelineSticky(null); } catch (e) {}
+  }
+
+  function syncPipelineTodoPanel() {
+    try { renderTodoPanel(); } catch (e) {}
+  }
+
+  function applyPipelinePptScheme(next) {
+    try {
+      if (next?.kind !== "ppt" || !next.selected?.schemeId || !currentSettings?.stylePreset) return;
+      currentSettings.stylePreset.scheme = next.selected.schemeId;
+      currentSettings.stylePreset.enabled = true;
+      const schemes = global.WpsAiProviderRegistry?.COLOR_SCHEMES || {};
+      const matched = schemes[next.selected.schemeId];
+      if (matched) {
+        ["primaryColor", "secondaryColor", "accentColor", "backgroundColor", "surfaceColor", "titleColor", "bodyColor", "titleFont", "bodyFont"].forEach((k) => {
+          if (matched[k]) currentSettings.stylePreset[k] = matched[k];
+        });
+      }
+      global.WpsAiProviderRegistry?.saveSettings?.(currentSettings);
+    } catch (e) {}
+  }
+
+  function launchPipelineWrite(next, opts) {
+    applyPipelinePptScheme(next);
+    let prompt = "";
+    try {
+      prompt = global.WpsAiDocPipeline?.prepareWriteRun?.({ reset: !!(opts && opts.reset) }) || "";
+    } catch (e) {}
+    const pipeNow = (() => {
+      try { return global.WpsAiDocPipeline?.getState?.(); } catch (e) { return null; }
+    })();
+    if (!prompt && pipeNow?.writeSections?.length && pipeNow.writeCursor >= pipeNow.writeSections.length) {
+      try { global.WpsAiDocPipeline?.markDone?.(); } catch (e) {}
+      syncPipelineTodoPanel();
+      showMessage("大纲各节都已写入。", "success");
+      return;
+    }
+    if (!prompt) prompt = next?.writePrompt || "";
+    if (!prompt) {
+      showMessage("无法进入生成阶段：缺少写作提示。", "error");
+      return;
+    }
+    syncPipelineTodoPanel();
+    clearPipelineGateNodes();
+    runChatTurn(prompt, {
+      pipelineResume: "write",
+      quickAction: { label: next?.kind === "ppt" ? "按大纲生成 PPT" : "按大纲生成文档" }
+    });
+  }
+
+  function abortPipelineFlow(message) {
+    try { global.WpsAiDocPipeline?.abort?.(); } catch (e) {}
+    clearPipelineGateNodes();
+    syncPipelineTodoPanel();
+    appendChatMsg("assistant", message || "已取消文档生成流程。", { label: "AI" });
+  }
+
+  function renderPipelineSelectGate(state) {
+    if (!els.chatStream || !global.WpsAiDocPipeline || !state) return;
+    clearPipelineGateNodes();
+    global.WpsAiDocPipeline.renderChoiceCards(els.chatStream, state, {
+      onSelect: (id) => {
+        try {
+          let next = global.WpsAiDocPipeline.selectCandidate(id);
+          if (next?.phase !== "outline") {
+            const picked = (state?.candidates || []).find((c) => c.id === id) || state?.candidates?.[0];
+            const base = global.WpsAiDocPipeline.getState() || state;
+            if (picked && base) {
+              next = global.WpsAiDocPipeline.setState({
+                ...base,
+                selected: picked,
+                phase: "outline",
+                outline: global.WpsAiDocPipeline.defaultOutline({ ...base, selected: picked }),
+                writePrompt: ""
+              });
+            }
+          }
+          syncPipelineTodoPanel();
+          if (next?.phase === "outline") {
+            renderPipelineOutlineGate(next);
+            return;
+          }
+          showMessage("没能进入大纲，请再点一次卡片。", "error");
+          renderPipelineSelectGate(global.WpsAiDocPipeline.getState() || state);
+        } catch (e) {
+          showMessage(`选择样式失败：${e?.message || e}`, "error");
+          renderPipelineSelectGate(global.WpsAiDocPipeline.getState() || state);
+        }
+      },
+      onSearchWeb: async () => {
+        const cur = global.WpsAiDocPipeline.getState();
+        if (!cur) return;
+        showMessage("正在联网补充模板样式…", "info");
+        try {
+          const enriched = await global.WpsAiDocPipeline.enrichFromWeb(cur, { timeoutMs: 20000 });
+          syncPipelineTodoPanel();
+          renderPipelineSelectGate(enriched || global.WpsAiDocPipeline.getState());
+          showMessage("已补充候选样式，请选择。", "success");
+        } catch (e) {
+          showMessage(`联网补充失败：${e?.message || e}`, "error");
+          renderPipelineSelectGate(global.WpsAiDocPipeline.getState() || cur);
+        }
+      },
+      onError: (e) => {
+        showMessage(`样式卡片出错：${e?.message || e}`, "error");
+      },
+      onAbort: () => abortPipelineFlow("已取消文档生成流程。")
+    });
+    chatStickToBottom = true;
+    try { els.chatStream.scrollTop = els.chatStream.scrollHeight; } catch (e) {}
+    try { syncPipelineSticky(global.WpsAiDocPipeline?.getState?.() || state); } catch (e) {}
+  }
+
+  function renderPipelineOutlineGate(state) {
+    if (!els.chatStream || !global.WpsAiDocPipeline || !state) return;
+    clearPipelineGateNodes();
+    global.WpsAiDocPipeline.renderOutlineGate(els.chatStream, state, {
+      onConfirm: async (outlineMd) => {
+        let next;
+        try {
+          next = global.WpsAiDocPipeline.confirmOutline(outlineMd);
+        } catch (e) {
+          showMessage(`确认大纲失败：${e?.message || e}`, "error");
+          renderPipelineOutlineGate(global.WpsAiDocPipeline.getState() || state);
+          return;
+        }
+        if (!next) {
+          showMessage("大纲太短，请补充后再生成。", "error");
+          renderPipelineOutlineGate(global.WpsAiDocPipeline.getState() || state);
+          return;
+        }
+        // PPT：复用现有大纲自审，补全结构后再进入 write
+        if (next?.kind === "ppt" && next.outline) {
+          try {
+            showMessage("正在审校大纲…", "info");
+            const review = await reviewOutlineForDeck(next.outline);
+            if (review?.refined && review.outline) {
+              next = global.WpsAiDocPipeline.confirmOutline(review.outline) || next;
+              showMessage(`大纲已按评审建议补全（${(review.suggestions || []).length} 条），开始生成。`, "info", { duration: 5000 });
+            }
+          } catch (e) {}
+        }
+        launchPipelineWrite(next, { reset: true });
+      },
+      onBackToSelect: () => {
+        const cur = global.WpsAiDocPipeline.getState();
+        if (!cur) return;
+        const back = global.WpsAiDocPipeline.setState({
+          ...cur,
+          phase: "select_template",
+          selected: null,
+          outline: "",
+          writePrompt: ""
+        });
+        syncPipelineTodoPanel();
+        renderPipelineSelectGate(back);
+      },
+      onError: (e) => {
+        showMessage(`大纲确认出错：${e?.message || e}`, "error");
+        renderPipelineOutlineGate(global.WpsAiDocPipeline.getState() || state);
+      }
+    });
+    chatStickToBottom = true;
+    try { els.chatStream.scrollTop = els.chatStream.scrollHeight; } catch (e) {}
+    try { syncPipelineSticky(global.WpsAiDocPipeline?.getState?.() || state); } catch (e) {}
+  }
+
+  function renderPipelineWriteResumeGate(state) {
+    if (!els.chatStream || !global.WpsAiDocPipeline || !state) return;
+    clearPipelineGateNodes();
+    global.WpsAiDocPipeline.renderWriteResumeGate(els.chatStream, state, {
+      onResume: () => {
+        const cur = global.WpsAiDocPipeline.getState();
+        if (!cur?.writePrompt) {
+          const rebuilt = global.WpsAiDocPipeline.confirmOutline(cur?.outline || "");
+          launchPipelineWrite(rebuilt, { reset: true });
+          return;
+        }
+        launchPipelineWrite(cur);
+      },
+      onBackToOutline: () => {
+        const cur = global.WpsAiDocPipeline.getState();
+        if (!cur) return;
+        const back = global.WpsAiDocPipeline.setState({
+          ...cur,
+          phase: "outline",
+          writePrompt: ""
+        });
+        syncPipelineTodoPanel();
+        renderPipelineOutlineGate(back);
+      },
+      onAbort: () => abortPipelineFlow("已取消文档生成流程。")
+    });
+    chatStickToBottom = true;
+    try { els.chatStream.scrollTop = els.chatStream.scrollHeight; } catch (e) {}
+    try { syncPipelineSticky(global.WpsAiDocPipeline?.getState?.() || state); } catch (e) {}
+  }
+
+  function restorePipelineGateIfNeeded() {
+    const state = global.WpsAiDocPipeline?.getState?.();
+    if (!state) {
+      clearPipelineGateNodes();
+      return;
+    }
+    if (global.WpsAiDocPipeline.isGatePhase?.(state.phase) || state.phase === "select_template" || state.phase === "outline") {
+      if (state.phase === "outline") renderPipelineOutlineGate(state);
+      else renderPipelineSelectGate(state);
+      return;
+    }
+    if (global.WpsAiDocPipeline.isResumeWritePhase?.(state.phase) || state.phase === "write") {
+      // 忙碌中不重复挂恢复条；空闲时提示可继续
+      if (!chatBusy) renderPipelineWriteResumeGate(state);
+      try { syncPipelineSticky(state); } catch (e) {}
+      return;
+    }
+    clearPipelineGateNodes();
+  }
+
   function ensureTodoPanel() {
+    const stream = els.chatStream;
+    if (!stream) return null;
     let panel = document.getElementById("chatTodoPanel");
-    if (panel) return panel;
-    const streamWrap = els.chatStream?.closest(".chat-stream-wrap");
-    if (!streamWrap) return null;
-    panel = document.createElement("div");
-    panel.id = "chatTodoPanel";
-    panel.className = "chat-todo-panel hidden";
-    streamWrap.parentElement?.insertBefore(panel, streamWrap);
+    if (!panel) {
+      panel = document.createElement("div");
+      panel.id = "chatTodoPanel";
+      panel.className = "chat-todo-panel chat-todo-inline hidden";
+    } else {
+      panel.classList.add("chat-todo-inline");
+    }
+    // 跟随对话流：挂载在当前回复（chatStream 末尾），不再固定占满顶部；
+    // 切换会话或清屏后若被移出 DOM，也会自动重新挂回。
+    if (panel.parentElement !== stream || stream.lastElementChild !== panel) {
+      const liveNode = chatLiveTurnRef?.node;
+      if (liveNode && liveNode.parentElement === stream) {
+        if (liveNode.nextElementSibling !== panel) {
+          stream.insertBefore(panel, liveNode.nextElementSibling);
+        }
+      } else {
+        stream.appendChild(panel);
+      }
+    }
     return panel;
   }
 
@@ -5722,27 +7583,88 @@
       return v === null ? true : v === "1";
     } catch (e) { return true; }
   })();
+  // 上一次渲染时任务是否已全部完成（用来只在「未完成 → 全部完成」那一刻自动收起一次）
+  let _todoPanelAllDone = false;
+  let _todoPanelPrevTotal = 0;
+
+  function resolveInlineTodoTurnEl() {
+    if (chatLiveTurnRef?.node && chatLiveTurnRef.node.parentElement === els.chatStream) {
+      return chatLiveTurnRef.node;
+    }
+    const turns = els.chatStream?.querySelectorAll?.(".tl-msg.tl-assistant");
+    if (turns && turns.length) return turns[turns.length - 1];
+    return null;
+  }
 
   function renderTodoPanel() {
-    const panel = ensureTodoPanel();
-    if (!panel) return;
     const state = global.WpsAiConversations?.getConversationTodos?.();
     const todos = Array.isArray(state?.todos) ? state.todos : [];
+    const oldPanel = document.getElementById("chatTodoPanel");
     if (!todos.length) {
-      panel.classList.add("hidden");
-      panel.innerHTML = "";
+      if (oldPanel) {
+        oldPanel.classList.add("hidden");
+        oldPanel.innerHTML = "";
+      }
+      // 清除当前轮次内联 steps 徽标
+      const turnEl = resolveInlineTodoTurnEl();
+      if (turnEl && global.WpsAiChatTimeline?.renderStepsIntoTurn) {
+        global.WpsAiChatTimeline.renderStepsIntoTurn(turnEl, [], {});
+      }
+      _todoPanelAllDone = false;
+      _todoPanelPrevTotal = 0;
       return;
     }
     const done = todos.filter((t) => ["completed", "skipped"].includes(t.status)).length;
     const total = todos.length;
     const pct = total ? Math.round((done / total) * 100) : 0;
+    const allDone = total > 0 && done === total;
+
+    // 生命周期自动展开/收起：
+    // - 任务开始（从 0 条变为有条目，或从已完成变为有新未完成任务）→ 自动展开
+    // - 任务全部完成（未完成 → 全完成）→ 自动收起
+    const taskJustStarted = (_todoPanelPrevTotal === 0 && total > 0) || (_todoPanelAllDone && !allDone);
+    if (taskJustStarted && !allDone) {
+      _todoPanelCollapsed = false;
+      try { global.localStorage.setItem("lingxi_todo_panel_collapsed", "0"); } catch (e) {}
+    } else if (allDone && !_todoPanelAllDone) {
+      _todoPanelCollapsed = true;
+      try { global.localStorage.setItem("lingxi_todo_panel_collapsed", "1"); } catch (e) {}
+    }
+    _todoPanelAllDone = allDone;
+    _todoPanelPrevTotal = total;
+
+    // 优先挂在当前/最新回复的抬头（模型 id + 总耗时后面显示 `done/total steps ›`）
+    const inlineTurnEl = resolveInlineTodoTurnEl();
+    if (inlineTurnEl && global.WpsAiChatTimeline?.renderStepsIntoTurn) {
+      if (oldPanel) {
+        oldPanel.classList.add("hidden");
+        oldPanel.innerHTML = "";
+      }
+      const toggleInline = () => {
+        _todoPanelCollapsed = !_todoPanelCollapsed;
+        try { global.localStorage.setItem("lingxi_todo_panel_collapsed", _todoPanelCollapsed ? "1" : "0"); } catch (e) {}
+        global.WpsAiChatTimeline.renderStepsIntoTurn(inlineTurnEl, todos, {
+          collapsed: _todoPanelCollapsed,
+          onToggle: toggleInline
+        });
+      };
+      global.WpsAiChatTimeline.renderStepsIntoTurn(inlineTurnEl, todos, {
+        collapsed: _todoPanelCollapsed,
+        onToggle: toggleInline
+      });
+      return;
+    }
+
+    // 兜底：还没有助手回复节点时仍渲染内联 #chatTodoPanel
+    const panel = ensureTodoPanel();
+    if (!panel) return;
     panel.classList.remove("hidden");
     panel.classList.toggle("collapsed", _todoPanelCollapsed);
     // 头部可点折叠：收起时保留标题/进度条/计数，只藏清单。
     // 头部用原生 <button>（mac WKWebView 对 div 的 click 不可靠）。
     panel.innerHTML = `
-      <button type="button" class="chat-todo-head" title="展开/收起任务清单">
-        <span class="chat-todo-chevron" aria-hidden="true">${_todoPanelCollapsed ? "▸" : "▾"}</span>
+      <button type="button" class="chat-todo-head" title="展开/收起任务清单" aria-expanded="${_todoPanelCollapsed ? "false" : "true"}">
+        <span class="chat-todo-chevron${_todoPanelCollapsed ? " is-collapsed" : ""}" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></span>
         <div class="chat-todo-title">任务进度</div>
         <div class="chat-todo-count">${done}/${total}</div>
       </button>
@@ -5772,8 +7694,10 @@
         _todoPanelCollapsed = !_todoPanelCollapsed;
         try { global.localStorage.setItem("lingxi_todo_panel_collapsed", _todoPanelCollapsed ? "1" : "0"); } catch (e) {}
         panel.classList.toggle("collapsed", _todoPanelCollapsed);
+        // 折叠箭头用 SVG + is-collapsed 类旋转（18px 线条箭头，不再是 10px 文字三角）
+        head.setAttribute("aria-expanded", _todoPanelCollapsed ? "false" : "true");
         const chev = head.querySelector(".chat-todo-chevron");
-        if (chev) chev.textContent = _todoPanelCollapsed ? "▸" : "▾";
+        if (chev) chev.classList.toggle("is-collapsed", _todoPanelCollapsed);
       };
       head.addEventListener("pointerup", toggle);
       head.addEventListener("click", toggle);
@@ -6113,7 +8037,7 @@
     div.dataset.copyText = opts.copyText != null ? opts.copyText : (text || "");
 
     els.chatStream.appendChild(div);
-    els.chatStream.scrollTop = els.chatStream.scrollHeight;
+    chatFollowBottom();
     return div;
   }
 
@@ -6216,7 +8140,7 @@
       chev.textContent = expanded ? "▼" : "▶";
     });
     els.chatStream.appendChild(wrap);
-    els.chatStream.scrollTop = els.chatStream.scrollHeight;
+    chatFollowBottom();
     return wrap;
   }
 
@@ -6237,7 +8161,7 @@
     div.appendChild(body);
 
     els.chatStream.appendChild(div);
-    els.chatStream.scrollTop = els.chatStream.scrollHeight;
+    chatFollowBottom();
   }
 
   function hideThinking() {
@@ -6583,9 +8507,28 @@
   // ---------------- 排版模板（选择 / 样式效果预览 / 自定义编辑器） ----------------
   // 当前选中模板的 styleMap（预览渲染 appendBlockEl 用）；null = 通用默认样式
   let formatTemplateStyles = null;
+  // 当前选中模板的表格单元格主题样式（10 个单元格标签 → style）；null = 不对表格设样式
+  let formatTemplateTableStyles = null;
 
   function currentFormatTemplateId() {
     return formatPreviewState?.templateId || els.formatTemplateSelect?.value || "default";
+  }
+
+  // 样式对象 → 预览 DOM 内联样式（pt→px 用 4/3 近似）。段落 block 与表格单元格共用。
+  function applyStyleObjToEl(el, s) {
+    if (!el || !s) return;
+    if (s.font) el.style.fontFamily = s.font;
+    if (Number.isFinite(s.size)) el.style.fontSize = Math.round(s.size * 4 / 3) + "px";
+    if (typeof s.bold === "boolean") el.style.fontWeight = s.bold ? "700" : "400";
+    if (typeof s.italic === "boolean") el.style.fontStyle = s.italic ? "italic" : "normal";
+    if (s.color) el.style.color = s.color;
+    if (s.align) el.style.textAlign = s.align;
+    if (Number.isFinite(s.lineSpacing)) el.style.lineHeight = String(s.lineSpacing);
+    if (Number.isFinite(s.firstLineIndentChars) && s.firstLineIndentChars > 0) {
+      el.style.textIndent = s.firstLineIndentChars + "em";
+    }
+    if (Number.isFinite(s.spaceBefore) && s.spaceBefore > 0) el.style.marginTop = Math.round(s.spaceBefore * 4 / 3) + "px";
+    if (Number.isFinite(s.spaceAfter) && s.spaceAfter > 0) el.style.marginBottom = Math.round(s.spaceAfter * 4 / 3) + "px";
   }
 
   // 模板样式 → 预览 DOM 内联样式（pt→px 用 4/3 近似）
@@ -6595,17 +8538,7 @@
     let key = kind;
     if (kind === "heading") key = `heading${Math.max(1, Math.min(4, Number(level || 1)))}`;
     if (kind === "bullet" || kind === "numbered") key = "paragraph";
-    const s = formatTemplateStyles[key];
-    if (!s) return;
-    if (s.font) el.style.fontFamily = s.font;
-    if (Number.isFinite(s.size)) el.style.fontSize = Math.round(s.size * 4 / 3) + "px";
-    if (typeof s.bold === "boolean") el.style.fontWeight = s.bold ? "700" : "400";
-    if (typeof s.italic === "boolean") el.style.fontStyle = s.italic ? "italic" : "normal";
-    if (s.align) el.style.textAlign = s.align;
-    if (Number.isFinite(s.lineSpacing)) el.style.lineHeight = String(s.lineSpacing);
-    if (Number.isFinite(s.firstLineIndentChars) && s.firstLineIndentChars > 0) {
-      el.style.textIndent = s.firstLineIndentChars + "em";
-    }
+    applyStyleObjToEl(el, formatTemplateStyles[key]);
   }
 
   // 「样式效果预览」小样张：标题 / 一级标题 / 正文，按模板即时渲染
@@ -6636,15 +8569,25 @@
     const all = T.getAll();
     const currentId = currentFormatTemplateId();
     sel.innerHTML = "";
-    all.forEach((tpl) => {
+    const makeOpt = (tpl) => {
       const opt = document.createElement("option");
       opt.value = tpl.id;
       opt.textContent = tpl.builtin ? t(tpl.name) : tpl.name;
-      sel.appendChild(opt);
-    });
+      return opt;
+    };
+    // 普通模板（内置 + 自定义）直接列出；16 套「AI 排版主题」归到独立分组
+    all.filter((tpl) => !tpl.theme).forEach((tpl) => sel.appendChild(makeOpt(tpl)));
+    const themes = all.filter((tpl) => tpl.theme);
+    if (themes.length) {
+      const group = document.createElement("optgroup");
+      group.label = t("AI 排版主题");
+      themes.forEach((tpl) => group.appendChild(makeOpt(tpl)));
+      sel.appendChild(group);
+    }
     sel.value = all.some((x) => x.id === currentId) ? currentId : "default";
     const active = T.getById(sel.value);
     formatTemplateStyles = T.resolveStyleMap(active);
+    formatTemplateTableStyles = T.resolveTableStyleMap?.(active) || null;
     if (formatPreviewState) formatPreviewState.templateId = sel.value;
     // 内置模板不可编辑/删除
     const isBuiltin = !!active?.builtin;
@@ -6662,6 +8605,7 @@
     if (!tpl) return;
     if (formatPreviewState) formatPreviewState.templateId = tpl.id;
     formatTemplateStyles = T.resolveStyleMap(tpl);
+    formatTemplateTableStyles = T.resolveTableStyleMap?.(tpl) || null;
     const input = els.formatPreviewPromptInput;
     if (input) {
       const cur = String(input.value || "").trim();
@@ -6669,10 +8613,11 @@
     }
     _lastTemplateRequirement = tpl.requirement || "";
     renderFormatTemplateControls();
-    // 已有预览结果 → 重渲染让新样式立即可见
-    if (formatPreviewState?.blocks?.length) {
-      try { renderFormatPreviewBlocks(formatPreviewState.blocks); } catch (e) {}
+    // 已有预览结果 → 重渲染让新样式立即可见（含纯表格文档：blocks 为空但有 structure）
+    if (formatPreviewState?.blocks?.length || formatPreviewState?.structure) {
+      try { renderFormatPreviewBlocks(formatPreviewState.blocks || []); } catch (e) {}
     }
+    if (els.formatPreviewReplaceBtn) els.formatPreviewReplaceBtn.disabled = !formatPreviewHasContent();
   }
 
   // ---- 完整示例弹窗（放大查看） ----
@@ -6821,6 +8766,7 @@
           <option value="left" ${s.align === "left" ? "selected" : ""}>${escapeHtml(t("左"))}</option>
           <option value="center" ${s.align === "center" ? "selected" : ""}>${escapeHtml(t("居中"))}</option>
           <option value="right" ${s.align === "right" ? "selected" : ""}>${escapeHtml(t("右"))}</option>
+          <option value="justify" ${s.align === "justify" ? "selected" : ""}>${escapeHtml(t("两端"))}</option>
         </select>
       </div>`;
     };
@@ -6933,7 +8879,10 @@
   function renderFormatPreviewBlocks(blocks) {
     if (!els.formatPreviewContent) return;
     els.formatPreviewContent.innerHTML = "";
-    if (!blocks?.length) {
+    const structure = formatPreviewState?.structure;
+    const hasStructure = !!(structure && Array.isArray(structure.segments) && structure.segments.length);
+    // 纯表格文档（没有正文段落）blocks 为空，但有 structure → 仍走交织渲染显示表格
+    if (!blocks?.length && !hasStructure) {
       els.formatPreviewContent.innerHTML = '<p class="muted">暂无可预览内容。</p>';
       return;
     }
@@ -6946,9 +8895,8 @@
     // 有 structure 就走"段落 / 表格 / 图片按原顺序交织"路径：
     // 让预览跟真实文档一致，用户直观看到"表格在这里保留原样"。之前只渲染 AI 输出的
     // paragraph blocks，表格 / 图片段直接从预览里消失了。
-    const structure = formatPreviewState?.structure;
-    if (structure && Array.isArray(structure.segments) && structure.segments.length) {
-      renderInterleavedPreview(structure, blocks);
+    if (hasStructure) {
+      renderInterleavedPreview(structure, blocks || []);
       return;
     }
     // 老宿主 / 老逻辑：全篇 AI 排版无结构信息，直接按 blocks 渲染
@@ -7032,12 +8980,20 @@
     const wrap = document.createElement("table");
     wrap.className = "format-preview-table";
     const tbody = document.createElement("tbody");
+    const TT = global.WpsAiTableThemes;
+    // 单元格标签：优先用「单元格标签识别」结果（LLM / 启发式），没有时现算启发式
+    const tags = t?.tags || (TT?.heuristicTags ? TT.heuristicTags(t?.cells, t?.rows, t?.cols) : null);
     t.cells.forEach((row, ri) => {
       const tr = document.createElement("tr");
-      row.forEach((cellText) => {
+      row.forEach((cellText, ci) => {
         // 首行当作表头，跟真实文档习惯一致，用户一眼能对上
         const cell = document.createElement(ri === 0 ? "th" : "td");
         cell.textContent = cellText;
+        // AI 排版·主题：按标签套单元格样式（字体/字号/加粗/颜色/对齐/行距）
+        try {
+          const st = TT?.resolveCellStyle?.(formatTemplateTableStyles, tags?.[ri]?.[ci]);
+          if (st) applyStyleObjToEl(cell, st);
+        } catch (e) {}
         tr.appendChild(cell);
       });
       tbody.appendChild(tr);
@@ -7173,19 +9129,28 @@
     els.formatPreviewContent.appendChild(el);
   }
 
+  // 预览是否有可应用的内容：正文 blocks 或「纯表格文档」的表格主题标签（且当前模板带表格样式）
+  function formatPreviewHasContent() {
+    const st = formatPreviewState;
+    if (!st) return false;
+    if (Array.isArray(st.blocks) && st.blocks.length) return true;
+    if (!(st.tableTags && st.structure && Array.isArray(st.structure.tables) && st.structure.tables.length)) return false;
+    return !!global.WpsAiFormatTemplates?.resolveTableStyleMap?.(currentFormatTemplateId());
+  }
+
   function setFormatPreviewBusy(on, text) {
     if (els.formatPreviewLoading) {
       els.formatPreviewLoading.classList.toggle("hidden", !on);
       const label = els.formatPreviewLoading.querySelector("span:last-child");
       if (label && text) label.textContent = text;
     }
-    if (els.formatPreviewReplaceBtn) els.formatPreviewReplaceBtn.disabled = on || !formatPreviewState?.blocks?.length;
+    if (els.formatPreviewReplaceBtn) els.formatPreviewReplaceBtn.disabled = on || !formatPreviewHasContent();
     if (els.formatPreviewRegenerateBtn) els.formatPreviewRegenerateBtn.disabled = on;
   }
 
   function updateFormatPreviewActionLabel() {
     if (!els.formatPreviewRegenerateBtn) return;
-    const hasResult = !!formatPreviewState?.blocks?.length;
+    const hasResult = formatPreviewHasContent();
     els.formatPreviewRegenerateBtn.textContent = hasResult ? "重新生成" : "开始排版";
     // 替换按钮文案跟随排版范围
     if (els.formatPreviewReplaceBtn) {
@@ -7224,6 +9189,8 @@
           formatPreviewState.scope = radio.value === "doc" ? "doc" : "selection";
           // 换范围后旧预览不再对应，清掉等重新生成
           formatPreviewState.blocks = [];
+          formatPreviewState.structure = null;
+          formatPreviewState.tableTags = null;
           if (els.formatPreviewContent) {
             els.formatPreviewContent.innerHTML = '<p class="muted">已切换排版范围，点「开始排版」重新生成预览。</p>';
           }
@@ -7271,20 +9238,26 @@
       showMessage("当前文档没有可排版的正文。", "error");
       return false;
     }
-    // 有效选区：{ start, end, text }。打开时带着选区 → 默认「仅选中区域」（用户选中一段
-    // 再点 AI 排版，多半就是想排这一段）；随时可切回全文。
+    // 有效选区：{ start, end, text, inTable }。打开时带着普通文本选区 → 默认「仅选中区域」；
+    // 若选区在表格内（含单元格/整表），选区扁平路径会丢掉表格结构并把单元格拆成散段，
+    // 所以默认切到「全文」走结构化路径（保留表格并按主题样式排版），仍允许用户手动切回。
+    const rawInTable = !!(selection && (selection.inTable || /\x07/.test(String(selection.text || ""))));
     const sel = (selection && Number(selection.end) > Number(selection.start) && String(selection.text || "").trim())
-      ? { start: Number(selection.start), end: Number(selection.end), text: String(selection.text) }
+      ? { start: Number(selection.start), end: Number(selection.end), text: String(selection.text), inTable: rawInTable }
       : null;
+    const defaultScope = sel ? (sel.inTable ? "doc" : "selection") : "doc";
     formatPreviewState = {
       sourceText,
+      documentKey: canEmbedFunctionPanels() ? getCurrentDocKey() : null,
+      documentText: sourceText,
       paragraphs: list,
       // 全文的文本/段落单独留一份：切换范围时用（sourceText/paragraphs 会按范围重算）
       docSourceText: sourceText,
       docParagraphs: list,
       selection: sel,
-      scope: sel ? "selection" : "doc",
+      scope: defaultScope,
       requirement: "",
+      tableTags: null,
       blocks: []
     };
     renderFormatPreviewPresets();
@@ -7296,7 +9269,9 @@
     if (els.formatPreviewContent) els.formatPreviewContent.innerHTML = '<p class="muted">填写排版要求（或留空让 AI 自动识别），点「开始排版」生成预览。</p>';
     if (els.formatPreviewMeta) {
       els.formatPreviewMeta.textContent = sel
-        ? `检测到选中区域（约 ${splitDocumentParagraphs(sel.text).length} 段），默认只排版选中部分；可切换为全文（共 ${list.length} 段）。`
+        ? (sel.inTable
+          ? `检测到选中了表格，已默认切到「全文」以保留表格并按主题排版（共 ${list.length} 段）。`
+          : `检测到选中区域（约 ${splitDocumentParagraphs(sel.text).length} 段），默认只排版选中部分；可切换为全文（共 ${list.length} 段）。`)
         : `已加载 ${list.length} 个段落，等待开始排版。`;
     }
     clearFormatPreviewImpact();
@@ -7468,6 +9443,31 @@
     return Array.isArray(parsed?.blocks) ? parsed.blocks : [];
   }
 
+  // AI 排版·主题：表格单元格标签识别（自有 LLM）。把整张表格交给模型输出 10 个语义标签
+  // （table_title / table_column_header / ...），解析失败 / 没配模型 / 请求失败时退回本地启发式。
+  // 返回 { [tableIndex]: 二维标签数组 }。
+  async function recognizeFormatTableTags(tables, { requirement } = {}) {
+    const TT = global.WpsAiTableThemes;
+    if (!TT || !Array.isArray(tables) || !tables.length) return null;
+    const fallback = {};
+    tables.forEach((tb) => { fallback[tb.tableIndex] = TT.heuristicTags(tb.cells, tb.rows, tb.cols); });
+    const messages = TT.buildRecognizeMessages(tables, { requirement });
+    if (!messages || typeof global.WpsAiOpenAI?.chatCompletion !== "function") return fallback;
+    try {
+      const raw = await global.WpsAiOpenAI.chatCompletion({
+        model: getSelectedFormatPreviewModel(),
+        messages,
+        temperature: 0.1
+      });
+      const parsed = TT.parseRecognizeResponse(raw, tables);
+      try { global.WpsAiLog?.log?.("fmt:table-tags", { tables: tables.length, parsed: Object.keys(parsed || {}).length }); } catch (_) {}
+      return parsed;
+    } catch (e) {
+      try { global.WpsAiLog?.log?.("fmt:table-tags-fallback", e?.message || String(e)); } catch (_) {}
+      return fallback;
+    }
+  }
+
   async function generateFormatPreview(options = {}) {
     try {
       if ((currentHostInfo?.host || "") !== "wps") {
@@ -7509,6 +9509,30 @@
         && structure.segments.length > structure.editable.length);
       const useStructure = !!(structure && Array.isArray(structure.segments) && structure.segments.length && hasPreservable);
       try { global.WpsAiLog?.log?.("fmt:use-structure", { useStructure, hasStructure: !!structure, segments: structure?.segments?.length || 0, editable: structure?.editable?.length || 0, tables: structure?.tables?.length || 0 }); } catch (_) {}
+      const requirement = options.requirement != null ? String(options.requirement || "") : formatPreviewRequirement();
+      // AI 排版·主题：当前模板带表格单元格主题样式（16 套主题 / 带样式模板派生的表格样式）且文档有表格时，
+      // 把表格整体交给「单元格标签识别」（自有 LLM，失败退回本地启发式）；预览与替换都按标签套样式。
+      const activeTemplateId = currentFormatTemplateId();
+      const tableStyleMap = global.WpsAiFormatTemplates?.resolveTableStyleMap?.(activeTemplateId) || null;
+      let tableTags = null;
+      if (useStructure && tableStyleMap && Array.isArray(structure.tables) && structure.tables.length) {
+        try {
+          if (els.formatPreviewMeta) els.formatPreviewMeta.textContent = `正在识别表格单元格语义（${structure.tables.length} 张表）…`;
+          const tagsMap = await recognizeFormatTableTags(structure.tables, { requirement });
+          if (tagsMap) {
+            // 统一成数组形式 [{ tableIndex, tags }]（与 host.applyTableThemeStyles / dialog 回传一致）
+            tableTags = global.WpsAiTableThemes?.toTagList?.(tagsMap, structure.tables) || null;
+            if (tableTags) {
+              tableTags.forEach((entry) => {
+                const tb = structure.tables.find((x) => x.tableIndex === entry.tableIndex);
+                if (tb) tb.tags = entry.tags;
+              });
+            }
+          }
+        } catch (e) {
+          tableTags = null;
+        }
+      }
       const text = scopeSelection
         ? String(scopeSelection.text || "")
         : (options.text != null
@@ -7519,11 +9543,12 @@
         : (Array.isArray(options.paragraphs) && options.paragraphs.length
           ? options.paragraphs
           : (useStructure ? structure.editable.map((e) => e.text) : splitDocumentParagraphs(text)));
-      if (!paragraphs.length) {
+      // 纯表格文档（没有正文段落）：允许继续，只对表格按主题排版
+      const onlyTables = !paragraphs.length && useStructure && Array.isArray(structure.tables) && structure.tables.length > 0;
+      if (!paragraphs.length && !onlyTables) {
         showMessage(scopeSelection ? "选中区域没有可排版的正文。" : "当前文档没有可排版的正文。", "error");
         return;
       }
-      const requirement = options.requirement != null ? String(options.requirement || "") : formatPreviewRequirement();
       formatPreviewState = {
         sourceText: text,
         paragraphs,
@@ -7535,6 +9560,8 @@
         scope: fmtScope,
         // 存下 structure，应用时 replaceParagraphsInPlace 用；老路径 / 选区范围下就是 null
         structure: (!scopeSelection && useStructure) ? structure : null,
+        // 表格单元格标签（替换时传给 applyTableThemeStyles）；选区范围 / 无主题样式时为 null
+        tableTags: (!scopeSelection && useStructure) ? tableTags : null,
         requirement,
         blocks: formatPreviewState?.blocks || []
       };
@@ -7543,9 +9570,11 @@
       // 保留表格提示：结构化路径下告诉用户"另外还有 N 处表格 / 图片会被保留原样"
       const preservedCount = useStructure ? (structure.segments.length - structure.editable.length) : 0;
       if (els.formatPreviewMeta) {
-        els.formatPreviewMeta.textContent = preservedCount > 0
-          ? `正在分析 ${paragraphs.length} 个段落…（另 ${preservedCount} 处表格 / 图片 / 空段将原样保留）`
-          : `正在分析 ${paragraphs.length} 个段落…`;
+        els.formatPreviewMeta.textContent = onlyTables
+          ? `正在按主题排版 ${structure.tables.length} 张表格…`
+          : (preservedCount > 0
+            ? `正在分析 ${paragraphs.length} 个段落…（另 ${preservedCount} 处表格 / 图片 / 空段将原样保留）`
+            : `正在分析 ${paragraphs.length} 个段落…`);
       }
       if (els.formatPreviewContent) els.formatPreviewContent.innerHTML = "";
       clearFormatPreviewImpact();
@@ -7616,11 +9645,18 @@
         const preservedCount2 = formatPreviewState.structure
           ? (formatPreviewState.structure.segments.length - formatPreviewState.structure.editable.length)
           : 0;
-        els.formatPreviewMeta.textContent = preservedCount2 > 0
-          ? `已生成 ${blocks.length} 段富文本 · 应用时将保留 ${preservedCount2} 处表格 / 图片。`
-          : (formatPreviewScope() === "selection"
+        const themedTableCount = formatPreviewState.tableTags ? Object.keys(formatPreviewState.tableTags).length : 0;
+        if (!blocks.length && themedTableCount) {
+          els.formatPreviewMeta.textContent = `已按主题识别 ${themedTableCount} 张表格的单元格，确认后应用表格主题样式。`;
+        } else if (preservedCount2 > 0) {
+          els.formatPreviewMeta.textContent = themedTableCount
+            ? `已生成 ${blocks.length} 段富文本 · ${themedTableCount} 张表格将按主题排版。`
+            : `已生成 ${blocks.length} 段富文本 · 应用时将保留 ${preservedCount2} 处表格 / 图片。`;
+        } else {
+          els.formatPreviewMeta.textContent = formatPreviewScope() === "selection"
             ? `已生成 ${blocks.length} 个富文本段落，确认后只替换选中区域。`
-            : `已生成 ${blocks.length} 个富文本段落，确认后可替换全文。`);
+            : `已生成 ${blocks.length} 个富文本段落，确认后可替换全文。`;
+        }
       }
       setFormatPreviewBusy(false);
       updateFormatPreviewActionLabel();
@@ -7667,14 +9703,18 @@
   }
 
   async function replaceDocumentWithFormatPreview() {
-    if (!formatPreviewState?.blocks?.length) {
+    if (!formatPreviewHasContent()) {
       showMessage("没有可替换的排版内容。", "error");
       return;
     }
+    if (!await workspaceDocumentIsCurrent(formatPreviewState)) return;
     const isSelectionScope = formatPreviewScope() === "selection" && !!formatPreviewState?.selection;
+    const onlyTableTheme = !(formatPreviewState.blocks || []).length;
     if (!confirm(isSelectionScope
       ? i18nT("确认用预览内容替换选中区域？此操作只覆盖选中部分的排版。")
-      : i18nT("确认用预览内容替换当前文档全文？此操作会覆盖原文排版。"))) return;
+      : (onlyTableTheme
+        ? i18nT("确认按预览对表格应用主题样式？")
+        : i18nT("确认用预览内容替换当前文档全文？此操作会覆盖原文排版。")))) return;
     if (isFormatPreviewDialog) {
       try {
         localStorage.setItem(FORMAT_PREVIEW_DIALOG_RESULT_KEY, JSON.stringify({
@@ -7684,6 +9724,8 @@
           requirement: formatPreviewRequirement(),
           // 排版模板：主窗口消费时按 id 解析 styleMap 传给写入路径
           templateId: currentFormatTemplateId(),
+          // 表格单元格标签：主窗口重读 structure 后按它给表格套主题样式
+          tableTags: formatPreviewState.tableTags || null,
           // 选区范围：主窗口消费时按 start/end 定位 Range 只替换选中部分
           scope: isSelectionScope ? "selection" : "doc",
           selection: isSelectionScope ? { start: formatPreviewState.selection.start, end: formatPreviewState.selection.end } : null
@@ -7720,6 +9762,7 @@
       setFormatPreviewBusy(true, "正在替换全文…");
       const blocksCount = formatPreviewState.blocks?.length || 0;
       const structure = formatPreviewState.structure;
+      const tableTagsCount = formatPreviewState.tableTags ? Object.keys(formatPreviewState.tableTags).length : 0;
       // 优先走"分段范围替换"：只动 kind=paragraph 的段落，表格 / 图片 / 空段 Range 完全
       // 跳过，保住原样。只有当结构化读取没成功（老宿主 / 读失败）时才退到全文 HTML 替换
       // 老路径（会丢表格 —— 但至少能替）。
@@ -7732,10 +9775,13 @@
           scope: canPreserve ? "editableParagraphs" : "document",
           source: "formatPreview",
           blocks: blocksCount,
-          preserved: canPreserve ? (structure.segments.length - structure.editable.length) : 0
+          preserved: canPreserve ? (structure.segments.length - structure.editable.length) : 0,
+          themedTables: tableTagsCount
         },
         summary: canPreserve
-          ? `AI 排版：替换 ${blocksCount} 段正文，保留 ${structure.segments.length - structure.editable.length} 个表格 / 图片 / 空段`
+          ? (blocksCount === 0
+            ? `AI 排版：按主题排版 ${tableTagsCount} 张表格的单元格`
+            : `AI 排版：替换 ${blocksCount} 段正文，保留 ${structure.segments.length - structure.editable.length} 个表格 / 图片 / 空段`)
           : `AI 排版：替换全文 ${blocksCount} 个富文本段落`,
         modifyFn: async () => {
           // 有表格 block 时必须走 COM 路径（replaceDocumentBlocks 用 Tables.Add 建原生表格）；
@@ -7743,6 +9789,15 @@
           // 排版模板样式/编号/页面设置只在 COM 路径生效——带模板时也强制 COM。
           const writeOpts = global.WpsAiFormatTemplates?.resolveWriteOptions?.(currentFormatTemplateId()) || { styleMap: null };
           const styleMap = writeOpts.styleMap;
+          // AI 排版·主题：表格单元格标签 + 主题表格样式（切换模板后没重跑识别时按启发式现算标签兜底）
+          const TT = global.WpsAiTableThemes;
+          writeOpts.tableTags = formatPreviewState.tableTags || null;
+          if (writeOpts.tableStyleMap && !writeOpts.tableTags && structure?.tables?.length && TT?.heuristicTags) {
+            writeOpts.tableTags = structure.tables.map((tb) => ({
+              tableIndex: tb.tableIndex,
+              tags: tb.tags || TT.heuristicTags(tb.cells, tb.rows, tb.cols)
+            }));
+          }
           const hasTable = (formatPreviewState.blocks || []).some((b) => b && b.type === "table");
           if (canPreserve) {
             await global.WpsAiHostWriter.replaceParagraphsInPlace(structure.segments, formatPreviewState.blocks, writeOpts);
@@ -7756,9 +9811,11 @@
       setFormatPreviewBusy(false);
       closeFormatPreviewModal();
       renderHistory();
-      showMessage(canPreserve
-        ? `已按预览排版替换正文（保留 ${structure.segments.length - structure.editable.length} 处表格 / 图片）。`
-        : "已按预览排版替换全文。", "success");
+      showMessage(blocksCount === 0
+        ? `已按主题对 ${tableTagsCount} 张表格应用单元格样式。`
+        : (canPreserve
+          ? `已按预览排版替换正文（保留 ${structure.segments.length - structure.editable.length} 处表格 / 图片）。`
+          : "已按预览排版替换全文。"), "success");
     } catch (e) {
       setFormatPreviewBusy(false);
       showMessage(`替换全文失败：${e?.message || e}`, "error");
@@ -7782,6 +9839,11 @@
       // 必须在 ShowDialog 之前抓——之后焦点进弹窗，主窗口再读选区不可靠。
       let selection = null;
       try { selection = await global.WpsAiHostWriter?.readSelectionInfo?.(); } catch (e) {}
+      if (canEmbedFunctionPanels()) {
+        bindFormatPreviewModal();
+        prepareFormatPreview({ text, paragraphs, selection });
+        return;
+      }
       const base = global.WpsAiAddon?.getUrlPath?.() || "";
       const url = `${base}/taskpane.html?mode=formatpreview`;
       const app = global.WpsAiAddon?.getApplicationSync?.();
@@ -7818,13 +9880,16 @@
     try { result = JSON.parse(raw); } catch (e) {}
     try { localStorage.removeItem(FORMAT_PREVIEW_DIALOG_RESULT_KEY); } catch (e) {}
     if (!result || result.cancelled) return false;
-    if (!Array.isArray(result.blocks) || !result.blocks.length) {
+    if (!Array.isArray(result.blocks)) result.blocks = [];
+    // 纯表格文档：blocks 为空，但带回了表格单元格标签
+    const hasTableTags = !!(result.tableTags && Object.keys(result.tableTags).length);
+    if (!result.blocks.length && !hasTableTags) {
       showMessage("排版预览结果为空。", "error");
       return false;
     }
     // 选区范围：dialog 回传了 scope=selection + start/end。弹窗是模态的，期间文档没动，
     // 位置依然有效，直接 Range(start,end) 替换，不读结构、不碰其余内容。
-    if (result.scope === "selection" && result.selection && Number(result.selection.end) > Number(result.selection.start)) {
+    if (result.blocks.length && result.scope === "selection" && result.selection && Number(result.selection.end) > Number(result.selection.start)) {
       try {
         setFormatPreviewBusy(true, "正在替换选中区域…");
         const selRange = { start: Number(result.selection.start), end: Number(result.selection.end) };
@@ -7850,6 +9915,7 @@
     try {
       setFormatPreviewBusy(true, "正在替换全文…");
       const blocksCount = result.blocks.length;
+      const tableTagsCount = result.tableTags ? Object.keys(result.tableTags).length : 0;
       // 关键：主窗口这里也要重读一次 structure —— dialog 只回传了 blocks，没带 segments。
       // 之前主窗口直接走 replaceDocumentBlocksHtml 全文清洗重建 → 表格 / 图片全丢。
       // 文档在 dialog 期间没被改动（用户只在弹窗里看预览），重读的结构跟 dialog 里生成
@@ -7875,16 +9941,28 @@
           scope: canPreserve ? "editableParagraphs" : "document",
           source: "formatPreview",
           blocks: blocksCount,
-          preserved: canPreserve ? (structure.segments.length - structure.editable.length) : 0
+          preserved: canPreserve ? (structure.segments.length - structure.editable.length) : 0,
+          themedTables: tableTagsCount
         },
         summary: canPreserve
-          ? `AI 排版：替换 ${blocksCount} 段正文，保留 ${structure.segments.length - structure.editable.length} 个表格 / 图片 / 空段`
+          ? (blocksCount === 0
+            ? `AI 排版：按主题排版 ${tableTagsCount} 张表格的单元格`
+            : `AI 排版：替换 ${blocksCount} 段正文，保留 ${structure.segments.length - structure.editable.length} 个表格 / 图片 / 空段`)
           : `AI 排版：替换全文 ${blocksCount} 个富文本段落`,
         modifyFn: async () => {
           // 有表格时走 COM 路径（HTML InsertFile 在 WPS 里会丢表格，只剩标题）；
           // dialog 回传了排版模板 id → 解析完整写入选项（样式/编号/页面），带模板时也强制 COM
           const writeOpts = global.WpsAiFormatTemplates?.resolveWriteOptions?.(result.templateId || "") || { styleMap: null };
           const styleMap = writeOpts.styleMap;
+          // AI 排版·主题：dialog 回传的表格单元格标签（缺失时按启发式现算）
+          const TT = global.WpsAiTableThemes;
+          writeOpts.tableTags = result.tableTags || null;
+          if (writeOpts.tableStyleMap && !writeOpts.tableTags && structure?.tables?.length && TT?.heuristicTags) {
+            writeOpts.tableTags = structure.tables.map((tb) => ({
+              tableIndex: tb.tableIndex,
+              tags: TT.heuristicTags(tb.cells, tb.rows, tb.cols)
+            }));
+          }
           const hasTable = (result.blocks || []).some((b) => b && b.type === "table");
           if (canPreserve) {
             await global.WpsAiHostWriter.replaceParagraphsInPlace(structure.segments, result.blocks, writeOpts);
@@ -7897,9 +9975,11 @@
       });
       setFormatPreviewBusy(false);
       renderHistory();
-      showMessage(canPreserve
-        ? `已按预览排版替换正文（保留 ${structure.segments.length - structure.editable.length} 处表格 / 图片）。`
-        : "已按预览排版替换全文。", "success");
+      showMessage(blocksCount === 0
+        ? `已按主题对 ${tableTagsCount} 张表格应用单元格样式。`
+        : (canPreserve
+          ? `已按预览排版替换正文（保留 ${structure.segments.length - structure.editable.length} 处表格 / 图片）。`
+          : "已按预览排版替换全文。"), "success");
       return true;
     } catch (e) {
       setFormatPreviewBusy(false);
@@ -8001,7 +10081,9 @@
       // 其它 intent 输出是纯文本（替换用），按段落 / 列表渲染避免误解析。
       const result = String(selectionPreviewState?.resultText || "");
       const intent = selectionPreviewState?.intent;
-      if (intent === "documentReport" && global.WpsAiMarkdown?.renderToHtml && result) {
+      if (!result) {
+        els.selectionPreviewResult.innerHTML = `<p class="selection-preview-empty">${escapeHtml(global.WpsAiI18n?.t?.("点击下方生成按钮，在这里查看结果。") || "点击下方生成按钮，在这里查看结果。")}</p>`;
+      } else if (intent === "documentReport" && global.WpsAiMarkdown?.renderToHtml) {
         els.selectionPreviewResult.innerHTML = global.WpsAiMarkdown.renderToHtml(result);
       } else {
         els.selectionPreviewResult.innerHTML = selectionPreviewParagraphHtml(result, listFormat);
@@ -8454,6 +10536,8 @@
       if (label && text) label.textContent = text;
     }
     if (els.selectionPreviewReplaceBtn) els.selectionPreviewReplaceBtn.disabled = on || !selectionPreviewState?.resultText;
+    if (els.selectionPreviewToggleDiffBtn) els.selectionPreviewToggleDiffBtn.disabled = on || !selectionPreviewState?.resultText;
+    if (els.selectionPreviewCopyBtn) els.selectionPreviewCopyBtn.disabled = on || !selectionPreviewState?.resultText;
     if (els.selectionPreviewRegenerateBtn) els.selectionPreviewRegenerateBtn.disabled = on;
   }
 
@@ -8475,8 +10559,8 @@
     if (isTranslate) metaText = "选择目标语言，预览翻译结果，确认后替换当前选区。";
     else if (isDocRewrite) metaText = `预览「${tone}」前后内容，确认后将替换整篇文档。点「高亮对比」可看差异。`;
     else if (isDocReport) metaText = reportKind === "mindmap"
-      ? "AI 已基于整篇文档生成 markdown 大纲脑图，可复制或插入到光标位置（不会替换原文档）。"
-      : "AI 已基于整篇文档生成结构化摘要，可复制或插入到光标位置（不会替换原文档）。";
+      ? "处理范围：全文。生成层级大纲，可复制或插入光标处。"
+      : "处理范围：全文。生成摘要，可复制或插入光标处。";
     else if (isTone) metaText = `预览「${tone}」改写前后内容，确认后替换当前选区。`;
     else metaText = "预览优化前后内容，确认后替换当前选区。";
 
@@ -8506,7 +10590,7 @@
           ? "改写要求会附加在预设之后；点「高亮对比」可一键看修改前后的差异。"
           : (isDocReport
             ? "结果是基于全文的概括，不会自动替换原文档；请用「复制结果」或「插入光标处」按需使用。"
-            : "优化要求可以留空，AI 会保持原意并改善表达。"));
+            : "可直接生成；确认结果后再替换选区。"));
     }
     // documentReport：隐藏"原文"那一栏（避免整篇文档塞满左侧），隐藏高亮对比，露出复制按钮
     els.selectionPreviewCompare?.classList.toggle("result-only", isDocReport);
@@ -8525,6 +10609,10 @@
     const intent = selectionPreviewState?.intent;
     const tone = selectionPreviewState?.tone;
     const hasResult = !!selectionPreviewState?.resultText;
+    els.selectionPreviewRegenerateBtn.classList.toggle("primary-btn", !hasResult);
+    els.selectionPreviewRegenerateBtn.classList.toggle("ghost-btn", hasResult);
+    els.selectionPreviewReplaceBtn?.classList.toggle("primary-btn", hasResult);
+    els.selectionPreviewReplaceBtn?.classList.toggle("ghost-btn", !hasResult);
     if (hasResult) {
       els.selectionPreviewRegenerateBtn.textContent = "重新生成";
       return;
@@ -8560,6 +10648,8 @@
       presetInstruction: presetIntents.includes(intent) ? String(payload?.instruction || "") : "",
       reportKind: intent === "documentReport" ? String(payload?.reportKind || "summary") : "",
       scope: payload?.scope === "document" ? "document" : "selection",
+      documentKey: payload?.documentKey || null,
+      documentText: payload?.documentText,
       sourceText,
       resultText: "",
       range: payload?.range || null,
@@ -8694,6 +10784,10 @@
     if (/timeout|超时/i.test(raw)) {
       return "请求超时。可能是模型加载慢或网络抖动，可点「重新生成」再试一次。";
     }
+    const quota = friendlyQuotaError(err);
+    if (quota) return quota;
+    const limited = friendlyRateLimitError(err);
+    if (limited) return limited;
     return raw || "未知错误";
   }
 
@@ -8845,6 +10939,7 @@
       return;
     }
     const intent = selectionPreviewState.intent;
+    if (!await workspaceDocumentIsCurrent(selectionPreviewState, intent !== "documentReport")) return;
     // 替换全文前要求二次确认，避免误覆盖
     if (intent === "documentRewrite") {
       if (!confirm(i18nT("确认用预览内容替换当前文档全文？此操作会覆盖原文。"))) return;
@@ -9094,6 +11189,11 @@
         listFormat,
         docContext
       });
+      if (canEmbedFunctionPanels()) {
+        request.documentKey = getCurrentDocKey();
+        request.documentText = await global.WpsAiHostWriter.readDocumentText();
+        return openSelectionPreviewInline(request);
+      }
       const base = global.WpsAiAddon?.getUrlPath?.() || "";
       const url = `${base}/taskpane.html?mode=selectionpreview`;
       const app = global.WpsAiAddon?.getApplicationSync?.();
@@ -9228,7 +11328,7 @@
     });
 
     els.chatStream.appendChild(wrap);
-    els.chatStream.scrollTop = els.chatStream.scrollHeight;
+    chatFollowBottom();
     return wrap;
   }
 
@@ -9293,12 +11393,14 @@
         els.chatPendingList.appendChild(item);
       });
       els.chatPending.classList.remove("hidden");
+      try { syncComposerMeta(); } catch (e) {}
       // 关键：AI 忙碌期间文档锁把 app.Interactive 设成了 false，会连带禁掉任务窗格的点击，
       // 导致"确认框弹出来但按钮点不动"。审批需要用户操作面板，这里临时把交互开回来。
       try { global.WpsAiLock?.setInteractiveLive?.(true); } catch (e) {}
 
       const cleanup = () => {
         els.chatPending.classList.add("hidden");
+        try { syncComposerMeta(); } catch (e) {}
         els.chatApproveAllBtn.removeEventListener("click", onApprove);
         els.chatRejectAllBtn.removeEventListener("click", onReject);
         // 审批结束，恢复锁定期的交互禁用（后续工具写入仍按原流程走 tempUnlock）
@@ -9319,7 +11421,7 @@
     let pendingResolver = null;
 
     return async function approveTool(call) {
-      if (call?.name === "todo_replace_all" || call?.name === "todo_patch") {
+      if (call?.name === "todo_replace_all" || call?.name === "todo_patch" || call?.name === "ask_user_questions") {
         return { approved: true };
       }
       // 外部 MCP 工具：属于被标记 trusted 的服务则跳过确认（类比 todo 白名单）
@@ -9347,13 +11449,15 @@
   let currentAbortController = null;
   // 会话统计：轮次 + wall-time 累积；provider 不吐 usage 时用这两个维度让用户知道自己烧了多少
   const sessionStats = { turns: 0, totalMs: 0, lastMs: 0, pendingTurnAt: 0 };
+  // 长耗时统一格式：<60s 显示「12.4s」，≥60s 显示「6分32秒」（由 timeline 的 formatDuration 提供）
   function formatSessionMs(ms) {
     if (!ms || ms < 1000) return `${ms || 0} ms`;
+    const fmt = global.WpsAiChatTimeline && global.WpsAiChatTimeline.formatDuration;
+    if (typeof fmt === "function") return fmt(ms);
     const s = ms / 1000;
-    if (s < 60) return `${s.toFixed(1)} s`;
+    if (s < 60) return `${s.toFixed(1)}s`;
     const m = Math.floor(s / 60);
-    const rest = Math.round(s - m * 60);
-    return `${m}m ${rest}s`;
+    return `${m}m ${Math.round(s - m * 60)}s`;
   }
   function updateSessionStatsBadge() {
     const el = els.chatSessionStats;
@@ -9372,17 +11476,20 @@
   }
 
   function stopChat() {
+    followUpPaused = true;
+    renderFollowups();
+    finishAskPanel({ answered: false, aborted: true });
     if (currentAbortController) {
       currentAbortController.abort();
-      currentAbortController = null;
+    } else {
+      setChatBusy(false);
     }
     hideThinking();
-    setChatBusy(false);
     // 时间轴：停止提示走 .tl-error（renderErrorMessage），与新布局一致，不再用旧气泡。
     const stopNode = global.WpsAiChatTimeline.renderErrorMessage("（已停止）");
     if (els.chatStream) {
       els.chatStream.appendChild(stopNode);
-      els.chatStream.scrollTop = els.chatStream.scrollHeight;
+      chatFollowBottom();
     }
   }
 
@@ -9395,8 +11502,12 @@
     const msg = String(error?.message || error || "");
     const lower = msg.toLowerCase();
     if (/aborted/i.test(msg)) return false;
+    // 上下文超限是唯一值得重试的 400：压缩后这一轮能发出去。
+    if (global.WpsAiChatCompress?.isContextOverflow?.(error)) return true;
     // 4xx 权限/参数类错误不重试（用户得改配置才行）
     if (/请求失败[:：]\s*(400|401|403|404|422)\b/.test(msg)) return false;
+    // 余额不足（402 / insufficient balance / 欠费）重试没用，必须充值
+    if (global.WpsAiApiError?.isQuotaError?.(error)) return false;
     // 网络层
     if (/failed to fetch|networkerror|network error|net::|fetch.*fail|timeout|超时|连接(中断|失败|被|关闭|重置)|connection (lost|reset|refused|closed|aborted)/i.test(lower)) return true;
     // 5xx / 429 / Cloudflare 52x
@@ -9425,6 +11536,7 @@
   // 展示层把 user 消息折叠成「操作盒子」（只显示按钮文字，点开看完整提示词），
   // 模型收到的内容不变（chatHistory 仍是完整 prompt）。
   async function runChatTurn(userInput, turnOpts = {}) {
+    const incomingAttachments = turnOpts.attachments || pendingAttachments;
     let readOnlySkillTurn = !!turnOpts.skillSummary;
     const quickAction = (turnOpts?.quickAction && String(turnOpts.quickAction.label || "").trim())
       ? { label: String(turnOpts.quickAction.label).trim() }
@@ -9439,7 +11551,9 @@
       if (els.chatStream) {
         els.chatStream.appendChild(node);
         chatStickToBottom = true; // 新发送：恢复跟随，滚到底显示这条用户消息
-        els.chatStream.scrollTop = els.chatStream.scrollHeight;
+        chatScrollToBottom();
+        chatLastScrollTop = els.chatStream.scrollTop;
+        updateChatJumpBtnVisibility();
       }
     };
     // 会话统计：进 turn 记 startAt，出 turn 累计 wall time + turn count；
@@ -9455,7 +11569,7 @@
     // 长文改写意图路由：命中「全文/通篇 + 改写/润色…」且当前宿主为 WPS 文字 →
     // 改走长文改写流水线（分节改写 + 预览弹窗 + 双模式落笔），不进普通聊天。
     // 安全阀：这里只生成预览，绝不落笔——真正写回由预览弹窗里的按钮触发。
-    if (!quickAction && pendingAttachments.length === 0 && detectLongRewriteIntent(userInput)) {
+    if (!quickAction && incomingAttachments.length === 0 && detectLongRewriteIntent(userInput)) {
       if ((currentHostInfo?.host || "") !== "wps") {
         try { currentHostInfo = await global.WpsAiDocument.getHostInfo(); } catch (e) {}
       }
@@ -9470,13 +11584,14 @@
           }
         } catch (e) {}
         await runLongRewriteFlow(userInput);
+        setTimeout(drainFollowups, 0);
         return;
       }
     }
 
     // P2-3 本地能力路由：确定性短指令（保存/跳页/插表/撤销/重做）本地直达，
     // 不调模型——零 token 零延迟。宁可漏不可错：整句锚定 + 带附件不路由。
-    if (!quickAction && pendingAttachments.length === 0) {
+    if (!quickAction && incomingAttachments.length === 0) {
       let localIntent = null;
       try { localIntent = global.WpsAiLocalIntents?.match?.(userInput, currentHostInfo?.host || ""); } catch (e) {}
       if (localIntent) {
@@ -9499,6 +11614,104 @@
           }
         } catch (e) {}
         try { global.WpsAiLog?.log?.("local-intent", { key: localIntent.key, params: localIntent.params }); } catch (e) {}
+        return;
+      }
+    }
+
+    // 文档/PPT 生成阶段机：命中「写一份合同 / 做一份 PPT」时先出样式卡片，不直接进全量 tool-loop。
+    // pipelineResume=write 表示闸门已确认，本轮带着裁剪后的工具白名单去生成。
+    if (!quickAction && !turnOpts.pipelineResume && incomingAttachments.length === 0 && global.WpsAiDocPipeline) {
+      try {
+        if (!currentHostInfo?.host) currentHostInfo = await global.WpsAiDocument.getHostInfo();
+      } catch (e) {}
+      const host = currentHostInfo?.host || "";
+      const existingPipe = (() => {
+        try { return global.WpsAiDocPipeline.getState?.(); } catch (e) { return null; }
+      })();
+
+      // 闸门进行中：取消语直接退出；其它输入不打断卡片（避免误开新流程）。
+      if (existingPipe && global.WpsAiDocPipeline.isGatePhase?.(existingPipe.phase)) {
+        appendTurnUserMsg();
+        chatHistory.push({ role: "user", content: userInput });
+        try {
+          const Conv = global.WpsAiConversations;
+          if (Conv) {
+            if (!Conv.getCurrentId?.()) Conv.createNew?.({ docKey: getCurrentDocKey() });
+            Conv.syncMessages?.(chatHistory);
+          }
+        } catch (e) {}
+        if (global.WpsAiDocPipeline.detectCancelIntent?.(userInput)) {
+          abortPipelineFlow("已取消文档生成流程。");
+          return;
+        }
+        appendChatMsg(
+          "assistant",
+          existingPipe.phase === "outline"
+            ? "当前还在确认大纲。请先改好上方大纲并点生成，或发送「取消」退出流程。"
+            : "当前还在选择样式。请先点选上方模板卡片，或发送「取消」退出流程。",
+          { label: "AI" }
+        );
+        restorePipelineGateIfNeeded();
+        return;
+      }
+
+      // write 中断后的空闲态：用户说「继续」则恢复生成；说取消则退出。
+      if (existingPipe && global.WpsAiDocPipeline.isResumeWritePhase?.(existingPipe.phase) && !chatBusy) {
+        const cont = /^(继续|继续生成|重试|再来一次)[!！。.?？]*$/i.test(String(userInput || "").trim());
+        if (global.WpsAiDocPipeline.detectCancelIntent?.(userInput)) {
+          appendTurnUserMsg();
+          chatHistory.push({ role: "user", content: userInput });
+          abortPipelineFlow("已取消文档生成流程。");
+          return;
+        }
+        if (cont && existingPipe.writePrompt) {
+          appendTurnUserMsg();
+          chatHistory.push({ role: "user", content: userInput });
+          launchPipelineWrite(existingPipe);
+          return;
+        }
+      }
+
+      const intent = global.WpsAiDocPipeline.detectIntent?.(userInput, host);
+      if (intent && ((intent.kind === "doc" && host === "wps") || (intent.kind === "ppt" && host === "wpp") || (intent.kind === "ppt" && /PPT|ppt|幻灯片|演示/.test(userInput)))) {
+        appendTurnUserMsg();
+        chatHistory.push({ role: "user", content: userInput });
+        try {
+          const Conv = global.WpsAiConversations;
+          if (Conv) {
+            if (!Conv.getCurrentId?.()) Conv.createNew?.({ docKey: getCurrentDocKey() });
+            Conv.syncMessages?.(chatHistory);
+          }
+        } catch (e) {}
+        // 若仍停在未完成的 write，先清掉再开新流程
+        if (existingPipe && ["write", "done", "aborted"].includes(existingPipe.phase)) {
+          try { global.WpsAiDocPipeline.clear?.(); } catch (e) {}
+        }
+        const pipe = global.WpsAiDocPipeline.start({
+          kind: intent.kind,
+          goal: intent.goal,
+          host: intent.kind === "ppt" ? "wpp" : "wps",
+          wantWeb: !!intent.wantWeb
+        });
+        syncPipelineTodoPanel();
+        appendChatMsg(
+          "assistant",
+          intent.kind === "ppt"
+            ? "已进入 PPT 生成流程：先选一个视觉样式，再确认大纲，然后才会生成幻灯片。"
+            : "已进入文档生成流程：先选一个模板样式，再确认大纲，然后才会写入正文。",
+          { label: "AI" }
+        );
+        if (intent.wantWeb) {
+          showMessage("正在按你的要求联网补充模板…", "info");
+          try {
+            const enriched = await global.WpsAiDocPipeline.enrichFromWeb(pipe);
+            renderPipelineSelectGate(enriched || global.WpsAiDocPipeline.getState());
+          } catch (e) {
+            renderPipelineSelectGate(pipe);
+          }
+        } else {
+          renderPipelineSelectGate(pipe);
+        }
         return;
       }
     }
@@ -9540,30 +11753,16 @@
       }
     } catch (e) { /* 探测失败兜底走原路径，仍由 provider 抛具体错 */ }
 
-    // 文档保存状态预检查：WPS 文档型 host (wps/wpp/et) 下未保存的临时文档，
-    // tools/registry.js 在 AI 调修改型工具时会拦截，但那要等 AI 思考 + 至少一轮工具调用才报错——
-    // 用户白白等 10-30s 才看到一句「请先 Ctrl-S」。这里 fail-fast 让 user message 一发出去就拒绝。
+    // 方案 B + A 兜底：未保存文档允许正常对话/只读分析，不再 fail-fast 拒绝用户消息；
+    // 只有真正调用修改型工具时，tools/registry.js 才会自动保存到 ~/.lingxi-ai/drafts/ 并更新顶部草稿提示条。
     try {
       const hi = await global.WpsAiDocument?.getHostInfo?.();
-      const isDocHost = hi && ["wps", "wpp", "et"].includes(hi.host);
       if (hi?.host === "wps" && isFormatSkillRequest(userInput)) readOnlySkillTurn = true;
-      if (isDocHost && !readOnlySkillTurn) {
-        const dp = global.WpsAiBackup?.getCurrentDocPath?.();
-        if (!dp) {
-          appendTurnUserMsg();
-          appendChatMsg(
-            "assistant",
-            "当前文档尚未保存到磁盘（临时文档），AI 修改类操作会被拒绝。\n\n请先保存到磁盘后再聊（Windows/Linux 用 **Ctrl+S**，macOS 用 **⌘+S**）：所有改动会关联到该文件路径，方便备份与回滚。",
-            { label: "AI", kind: "err" }
-          );
-          return;
-        }
-      }
-    } catch (e) { /* host 探测失败 fallback 到老路径（registry 兜底） */ }
+    } catch (e) { /* host 探测失败 fallback 到老路径 */ }
 
     // 取走本轮附件，准备组装 user message
-    const turnAttachments = pendingAttachments.slice();
-    clearAttachments();
+    const turnAttachments = incomingAttachments.slice();
+    if (!turnOpts.attachments) clearAttachments();
 
     // 把文本附件 inline 进 prompt（任何模型都能消化）
     let userPromptText = userInput;
@@ -9579,7 +11778,7 @@
     // 图片附件：模型多模态才发，否则提示用户并丢弃
     const imageAttachments = turnAttachments.filter((a) => a.kind === "image");
     const pdfAttachments = turnAttachments.filter((a) => a.kind === "pdf");
-    const modelName = els.modelSelect?.value || "";
+    const modelName = turnOpts.model || els.modelSelect?.value || "";
     const useImages = imageAttachments.length > 0 && isMultimodalModel(modelName);
     const usePdfs = pdfAttachments.length > 0 && isPdfModel(modelName);
     if (imageAttachments.length > 0 && !useImages) {
@@ -9633,8 +11832,9 @@
       quickAction,
       attachments: turnAttachments.map((a) => ({
         id: a.id, kind: a.kind, name: a.name, size: a.size,
-        // 图片附件存 dataUrl 让历史回显能看到缩略图；文本附件不重复存内容
-        dataUrl: a.kind === "image" ? a.dataUrl : undefined
+        // 图片存 dataUrl 给历史缩略图；文本附件存正文，否则记录里的粘贴块点开是空的
+        dataUrl: a.kind === "image" ? a.dataUrl : undefined,
+        textContent: a.kind === "text" ? String(a.textContent || "").slice(0, 200000) : undefined
       }))
     }];
     const turnEventsV2 = [];
@@ -9651,18 +11851,26 @@
     } catch (e) {}
     let lastReasoningText = "";
     let reasoningStartTs = 0; // 本段思考开始时间（首个 reasoning_chunk），用于给回放侧算思考耗时
+    // 提前声明：catch / finally 也要读，避免 try 块作用域导致 ReferenceError
+    let pipelineWriteTurn = turnOpts.pipelineResume === "write";
+    let pipelineStateForTurn = null;
+    let currentTurn = null;
+    let turnElapsedTimer = 0;
+    let metaModel = "";
+    let turnStartedAt = 0;
 
     try {
       // 每轮 chat 前重新探测一次 host，避免用户切换宿主后工具集错位
       currentHostInfo = await global.WpsAiDocument.getHostInfo();
       const allTools = global.WpsAiToolRegistry.listForHost(currentHostInfo.host);
+      const coreTools = global.WpsAiToolRegistry.coreToolsForHost?.(currentHostInfo.host) || allTools;
       const formatSkill = readOnlySkillTurn && !turnOpts.skillSummary && currentHostInfo.host === "wps";
       const restrictedSkillTurn = readOnlySkillTurn;
-      const model = els.modelSelect.value || global.WpsAiOpenAI.getDefaultModel();
+      const model = turnOpts.model || els.modelSelect.value || global.WpsAiOpenAI.getDefaultModel();
       // 本轮锁定当前 provider 配置：中途切换模型下拉（改全局 activeChatModel）不会污染
       // 在跑的这轮——否则新模型名会被发到旧供应商，报「模型不存在」。切换只影响下一轮。
       const turnConfig = (() => {
-        try { return global.WpsAiProviderRegistry?.getActiveConfig?.(); } catch (e) { return undefined; }
+        try { return turnOpts.config || global.WpsAiProviderRegistry?.getActiveConfig?.(); } catch (e) { return undefined; }
       })();
 
       // 模型工具调用能力检测。命中 denylist（如 DeepSeek R1 / 纯推理模型）→
@@ -9671,7 +11879,25 @@
       //   3) 同一对话同一模型只提示一次（避免每轮刷屏）
       const activeProviderId = getActiveChatModel().providerId || "";
       const supportsTools = global.WpsAiCapabilities?.getCapabilities?.(model, activeProviderId)?.tools !== false;
-      const tools = supportsTools ? (restrictedSkillTurn ? allTools.filter((tool) => tool.name === "save_skill" || (formatSkill && tool.name === "wps_sample_document_formatting")) : allTools) : [];
+      pipelineStateForTurn = (() => {
+        try { return global.WpsAiDocPipeline?.getState?.(); } catch (e) { return null; }
+      })();
+      pipelineWriteTurn = turnOpts.pipelineResume === "write"
+        || (pipelineStateForTurn && pipelineStateForTurn.phase === "write");
+      const pipelineWhitelist = pipelineWriteTurn
+        ? global.WpsAiDocPipeline?.toolWhitelist?.("write", currentHostInfo.host, {
+            kind: pipelineStateForTurn?.kind,
+            webEnabled: !!pipelineStateForTurn?.webEnabled
+          })
+        : null;
+      // 阶段机写入轮直接从全量工具按白名单过滤：白名单里的 wps_insert_table / wps_replace_paragraph
+      // 等不一定在 CORE_TOOLS 里，先过 coreTools 会把它们静默丢掉。
+      const pipelineToolPool = pipelineWriteTurn && Array.isArray(pipelineWhitelist) ? allTools : coreTools;
+      let tools = supportsTools ? (restrictedSkillTurn ? allTools.filter((tool) => tool.name === "save_skill" || (formatSkill && tool.name === "wps_sample_document_formatting")) : pipelineToolPool) : [];
+      if (supportsTools && Array.isArray(pipelineWhitelist)) {
+        const allow = new Set(pipelineWhitelist);
+        tools = tools.filter((tool) => allow.has(tool.name));
+      }
       if (!supportsTools) {
         const noticeKey = `noToolNotice:${model}`;
         if (!window[noticeKey]) {
@@ -9733,10 +11959,24 @@
       const longTaskTodoNote = [
         "长任务执行规则：当用户请求包含长文、多步骤、批量修改、整篇润色、整套 PPT/文档生成或跨多处处理时，先调用 todo_replace_all 拆成 3-8 个可执行 todo。",
         "每开始一个步骤前调用 todo_patch 把对应 todo 标记为 in_progress；完成后标记为 completed；失败或跳过时标记为 failed/skipped 并写一句简短原因。",
+        "最后一个 todo 做完（含回读校验）也要调用 todo_patch 标成 completed，再写最终答复——不要只勾到倒数第二个就收尾。",
         "todo 是内部进度记录，不要只停留在计划；创建 todo 后继续实际执行用户任务。"
       ].join("\n");
+      // 需求模糊 → 先给方案 + 问题让用户确认，确认后再动手；请求明确时直接干活。
+      // 和默认提示词里「直接用工具改文档」以「请求是否明确」为分界（动态段每轮都带，用户自改提示词也压不掉）。
+      const clarifyPlanNote = [
+        "【需求模糊时：先规划、先确认，再动手】",
+        "动手前先判断：用户这次的话是否说清了要做什么、对象与范围、放到哪里、大致结构/口径？",
+        "如果表达模糊、关键信息缺失，或存在多种都合理的做法（比如只说「做个报表」「写个总结」「美化一下」「整理整理」），不要马上调用写入/修改类工具，而是：",
+        "  1) 调用 ask_user_questions，把最多 3 个必须由用户拍板的问题做成输入框上方的确认卡片：每题给 2-4 个具体选项，把你推荐的选项放第一个并标 recommended:true，需要用户自由补充时保留 allowCustom；",
+        "  2) 调用前可以先用一两句话说明你的理解与默认方案（目标、分几步、关键结构/指标/口径）；",
+        "  3) 卡片会等用户作答并把结果返回给你——拿到答案后再用 todo_replace_all 拆 todo、按顺序执行；不要自己替用户选，也不要只用纯文本列问题让用户打字回复。",
+        "用户跳过确认（返回 skipped:true）时，按你推荐的默认方案直接干活，并在回复里说明采用了哪些默认假设。",
+        "执行中只有会显著改变结果的问题才再用 ask_user_questions 问一次。",
+        "请求本身已经明确的（对象、范围、要求都给了），直接调用工具干活，跳过确认。"
+      ].join("\n");
       const currentTurnLongTaskNote = isLikelyLongTask(userPromptText)
-        ? "本轮用户请求已被识别为长任务，请先调用 todo_replace_all 进行拆解，再按 todo 顺序执行并持续更新状态。"
+        ? "本轮用户请求已被识别为长任务：需求已明确时先调用 todo_replace_all 拆解，再按 todo 顺序执行并持续更新状态；若需求模糊、关键信息缺失，先用 ask_user_questions 弹确认卡片（先按【需求模糊时：先规划、先确认，再动手】），确认前不要调用写入类工具。"
         : "";
 
       // PPT 强制走 HTML 预览流程：所有「生成新幻灯片」类请求都必须先用 wpp_render_html_template
@@ -9781,7 +12021,7 @@
       } catch (e) { /* 没开就算了 */ }
 
       // 启用的技能拼 system prompt block —— async（contentPath 形式的 builtin 要 fetch md）
-      const skillsBlock = await buildSkillsPromptBlock({ host: currentHostInfo.host });
+      const skillsBlock = await buildSkillsPromptBlock({ host: currentHostInfo.host, query: userInput });
       // PPT 设计自由度提示：用户在本轮 prompt 指定了风格时，告诉 AI 大胆按指定风格走，
       // 不要绑死 freeform 默认 padding / 字号映射等套路。
       // 注意：是否提及 UI/UX Pro Max 技能要看它真的是否启用，不能硬编码"已启用"误导 AI
@@ -9794,18 +12034,22 @@
         "- freeform 布局优先（用 wpp_render_html_template 的 layout=freeform，自己写 html+css）",
         "- 配色、字体、装饰元素都按用户风格挑，**不要绑死本地 stylePreset 色板**",
         uiuxSkillEnabled
-          ? "- 参考已启用的「UI/UX Pro Max 设计智能」技能：50+ 风格、161 色板、字体配对、99 UX 准则随手用"
+          ? "- 先用 use_skill 读「UI/UX Pro Max 设计智能」：风格配方、色板、字体配对、版式节奏与反 AI 味规则，再动手写 HTML"
           : "",
         "- 鼓励变化：封面、章节页、内容页**视觉差异要明显**，不要全部用同一个模板套",
         "- 字号映射仍按 1pt=2px (1920×1080 画布) 保持可读性",
         ""
       ].filter(Boolean).join("\n") : "";
 
+      // 「如实报告」规则集中定义在 registry.js 的 PROMPT_RULES，编排规则、WPS 写入说明、文档生成阶段机共用一份。
+      const reportTruthRule = global.WpsAiProviderRegistry?.PROMPT_RULES?.reportTruthRule
+        || "如实报告：最终答复逐项说明实际结果；只有本轮工具调用成功完成的才算「已完成」，未执行、被拒绝或失败的要求必须明确写「未完成」并说明原因，不要宣称全部完成。";
+
       // WPS 文字写文档内容必须用结构化 blocks（不是 markdown 字符串）：wps_insert_text /
       // wps_replace_selection / wps_replace_document 会把 blocks 直接渲染成 Word 原生格式。
       // 注意这条只管「写入文档」这几个工具的参数——跟用户聊天的对话气泡仍然按 markdown 渲染，不受影响。
       const wpsWriteBlocksNote = currentHostInfo.host === "wps" ? [
-        "在 WPS 文字写文档内容时（wps_insert_text / wps_replace_selection / wps_replace_document），一律用 blocks 结构化参数，禁止把 markdown 字符串塞进 text：",
+        "在 WPS 文字写文档内容时（wps_insert_text / wps_replace_selection / wps_replace_paragraph / wps_replace_document / wps_insert_table），一律用 blocks 结构化参数，禁止把 markdown 字符串塞进 text：",
         "  · 标题 {type:\"heading\", level:1-6, text}",
         "  · 段落 {type:\"paragraph\", text}，需要加粗/斜体/行内代码时用 {type:\"paragraph\", runs:[{text, bold?, italic?, code?}]}",
         "  · 列表 {type:\"list\", ordered:true/false, items:[...]}",
@@ -9813,7 +12057,8 @@
         "  · 引用/代码块/空行 {type:\"quote\",text} / {type:\"code\",text} / {type:\"spacer\"}",
         "加粗、斜体一律用 runs 表达，不要在 text 里写 ** 或 * 这类 markdown 语法；完全没有格式的纯文本才用 text 参数快捷插入。",
         "AI 排版功能由专用预览弹窗处理，不要自行拼 blocks 替换全文。（这条规则只约束写入文档的 blocks 参数，跟用户聊天时的对话回复无关，回复仍可以正常用 markdown。）",
-        "文档读取结果里若出现 [图片N]/[表格N]/[视频N]/[公式N]/[对象N] 这类占位符，表示该处有不可改写的嵌入对象。改写/扩写/润色时必须把每个占位符作为独立段落原样保留，放在它原本所在的相对位置（前后文对应处），不要改写、翻译、合并或删除占位符本身。"
+        "文档读取结果里若出现 [图片N]/[表格N]/[视频N]/[公式N]/[对象N] 这类占位符，表示该处有不可改写的嵌入对象。改写/扩写/润色时必须把每个占位符作为独立段落原样保留，放在它原本所在的相对位置（前后文对应处），不要改写、翻译、合并或删除占位符本身。",
+        "定位现有段落：先 wps_read_document 看段落序号，再用 wps_replace_paragraph（paragraphIndex 或 matchText）改写指定段落；在指定段落前后插入文字/表格用 wps_insert_text / wps_insert_table 的 paragraphIndex 或 matchText + position(before/after)。只有需要把内容插到当前光标位置时才直接调用不带锚点的 wps_insert_text。"
       ].join("\n") : "";
 
       // 文档图片读取：模型需要真正"看到"图片时走 wps_list_images + wps_read_image
@@ -9832,28 +12077,51 @@
       const languageConstraint = uiLangForPrompt === "en"
         ? "[Language] Always respond in English — regardless of the language of the user's message, the document, or tool results. Write your internal reasoning / thinking process in English as well. The only exception: when the user explicitly asks for a translation or for content written in another language, the produced content may use the target language, but your explanatory text stays in English."
         : "【语言要求】你的所有回复一律使用简体中文——无论用户用什么语言提问、文档内容是什么语言、工具返回什么语言。思考过程（reasoning / thinking）同样必须用简体中文书写。唯一例外：用户明确要求翻译成某语言或用某语言撰写内容时，产出的正文用目标语言，但你的说明文字仍用中文。IMPORTANT: Always respond in Simplified Chinese (简体中文), and write your internal reasoning / thinking process in Simplified Chinese as well. Never use English, regardless of the language of the user's message, the document, or tool results, unless the user explicitly asks for a translation or for content written in another language.";
-      const systemPrompt = [
+      // 逐节写入时本地小模型的上下文很紧：能力清单、图片说明、长任务规则都用不上，只留语言和这一节的规则。
+      const pipelineWriteNote = pipelineWriteTurn
+        ? (global.WpsAiDocPipeline?.buildPhaseSystemNote?.(pipelineStateForTurn) || "")
+        : "";
+      const systemPrompt = pipelineWriteTurn ? [
+        uiLangForPrompt === "en"
+          ? "You are an AI assistant embedded in WPS Office. Write only the section named in the latest user message, then stop."
+          : "你是嵌入 WPS Office 的中文写作助手。只写最新一条用户消息点名的那一节，写进文档后立刻停止。",
+        languageConstraint,
+        pipelineWriteNote
+      ].filter(Boolean).join("\n") : [
         uiLangForPrompt === "en"
           ? "You are an AI assistant embedded in WPS Office. You can read and edit the currently open document directly via tools."
           : "你是嵌入 WPS Office 的中文智能助理，可以通过工具直接读写当前打开的文档。",
         languageConstraint,
         `当前宿主：${currentHostInfo.label}（${currentHostInfo.host}）。只调用与当前宿主匹配的工具。`,
-        "决策原则：先用 read 类工具了解现状，再用 write/format 类工具修改。每一步告诉用户你做了什么。",
-        "能力广度：除了读写文字，你还能做条件格式/数据验证/图表/迷你图/智能表/删重复/分类汇总、批注读写与修订审阅（接受/拒绝）、段落排版/页眉页脚/页面设置/脚注/水印、动画/形状对齐/SmartArt、以及导出PDF/另存/打印等。判断“能不能做”之前先看看可用工具清单，不要凭印象直接回“当前工具不支持”。",
+        [
+          "【编排】",
+          "1. 先判断这一步要不要改文档。用户只是提问、查资料、整理要点，或明确说先不写时，直接在回复里给结论，不要调用写入工具。",
+          "2. 要改文档时，先用 read 类工具看现状，再调用 write/format 类工具。说明计划不能代替执行。",
+          "3. 查资料、起草、整理这类不改文档的活，优先交给 run_subagent，只把结论用进回复。",
+          "4. 工具失败就分析原因、换一种做法，不要用同样的参数再调一次；完成不了的任务直接说不行，不要绕弯子瞎编。",
+          "5. 回复先给结论，再给依据。不要说“已在上一条列出”却不把内容写出来。",
+          `6. ${reportTruthRule}`
+        ].join("\n"),
         wpsWriteBlocksNote,
         wpsImageNote,
         wppPreviewFirstNote,
+        clarifyPlanNote,
+        longTaskTodoNote,
+        spreadsheetReadGuardNote,
+        "副作用确认：打印（*_print）、另存为（*_save_as）、导出PDF（*_export_pdf）会真实操作打印机或往磁盘写文件，属于不可无声撤销的动作——执行前先跟用户确认意图和目标路径，不要擅自打印、覆盖已有文件或另存到不确定的位置。",
+        "需要当前没列出的工具时，先调用 tool_search 按名字取回用法，再调用它。",
+        // 用户配置的提示词放最后，覆盖力度更强；但不让它覆盖工具安全、确认与如实报告规则
+        userSystemPrompt ? "\n--- 用户偏好（优先于上述回答风格与格式，但不覆盖工具安全、确认与如实报告规则）---\n" + userSystemPrompt : ""
+      ].filter(Boolean).join("\n");
+
+      // 每轮都会变的内容不进 system。DeepSeek 的前缀缓存要求 system 和 tools 逐字节稳定，
+      // 这些跟在最后一条用户消息后面，前缀保持不变。
+      const turnContextNote = [
         htmlPreviewStateNote,
         stylePresetNote,
         pptFreeDesignNote,
-        longTaskTodoNote,
         currentTurnLongTaskNote,
-        spreadsheetReadGuardNote,
-        "工具失败时分析原因，必要时换实现，不要重复同一种失败调用。",
-        "副作用确认：打印（*_print）、另存为（*_save_as）、导出PDF（*_export_pdf）会真实操作打印机或往磁盘写文件，属于不可无声撤销的动作——执行前先跟用户确认意图和目标路径，不要擅自打印、覆盖已有文件或另存到不确定的位置。",
-        skillsBlock,
-        // 用户配置的提示词放最后，覆盖力度更强
-        userSystemPrompt ? "\n--- 用户偏好（优先级高于上述默认规则）---\n" + userSystemPrompt : ""
+        skillsBlock
       ].filter(Boolean).join("\n");
 
       // 长对话压缩：有摘要时，早期轮次用摘要块替代（拼进 system），只发最近的原文。
@@ -9870,43 +12138,78 @@
             excludeConvId: global.WpsAiConversations?.getCurrentId?.() || "",
             limit: 3
           });
-          return mems.length ? "\n\n" + M.buildBlock(mems, uiLangForPrompt) : "";
+          return mems.length ? M.buildBlock(mems, uiLangForPrompt) : "";
         } catch (e) { return ""; }
       })();
-      const outgoingSystemPrompt = ((historyComp && global.WpsAiChatCompress)
-        ? systemPrompt + "\n\n" + global.WpsAiChatCompress.buildContextBlock(historyComp.summary, uiLangForPrompt)
-        : systemPrompt) + memoryBlock;
-      const outgoingHistory = (historyComp && historyComp.upTo <= chatHistory.length)
-        ? chatHistory.slice(historyComp.upTo)
-        : chatHistory;
+      const outgoingSystemPrompt = systemPrompt;
+      const contextTail = pipelineWriteTurn ? "" : [
+        historyComp && global.WpsAiChatCompress
+          ? global.WpsAiChatCompress.buildContextBlock(historyComp.summary, uiLangForPrompt)
+          : "",
+        memoryBlock,
+        turnContextNote
+      ].filter(Boolean).join("\n\n");
+      // 阶段机写入轮只保留本轮写入提示（prepareWriteRun 生成的逐节 prompt），不注入旧对话。
+      // 之前写成 [] 会把本轮 user 消息也丢掉，模型只能看到 system note、不知道当前写哪一节。
+      const outgoingHistory = pipelineWriteTurn
+        ? [{ role: "user", content: userMsgContent }]
+        : ((historyComp && historyComp.upTo <= chatHistory.length)
+          ? chatHistory.slice(historyComp.upTo)
+          : chatHistory);
       const skillOperations = turnOpts.skillSummary
         ? buildSkillOperationSummary(global.WpsAiConversations?.getCurrent?.()?.events || []) : "";
+      // 本轮锁定的供应商。中途切模型不影响在跑的这轮，下一轮才换。
+      const turnProviderInfo = (() => {
+        try { return global.WpsAiOpenAI?.getActiveProviderInfo?.() || {}; } catch (e) { return {}; }
+      })();
       const messages = [
         { role: "system", content: restrictedSkillTurn ? [languageConstraint, "根据已有信息创建可复用技能，只能使用提供的工具。信息不足时说明不足，不要猜测。", formatSkill ? "格式技能：使用 wps_sample_document_formatting 提取格式，再调用 save_skill；默认优先选区，否则均匀抽样。说明抽样覆盖范围，不要把样本说成全文。只在用户明确要求完整扫描时使用 page 分页；没有完成时明确说明。" : "只根据本次对话历史总结，不读取或修改文档。", skillOperations ? "本次对话中已成功执行的工具及部分格式参数：" + skillOperations : ""].join("\n") : outgoingSystemPrompt },
-        ...(restrictedSkillTurn ? buildSkillSummaryHistory(chatHistory) : sanitizeHistoryForModel(outgoingHistory)) // 跨模型安全边界：剥工具结构/特有角色
+        // 同一家 OpenAI 兼容供应商连续对话保留工具往返；切到别的协议时剥掉，避免 400。
+        ...(restrictedSkillTurn ? buildSkillSummaryHistory(chatHistory) : sanitizeHistoryForModel(outgoingHistory, {
+          keepTools: ["openai", "azure"].includes(turnProviderInfo?.type || "")
+        }))
       ];
+      if (contextTail) {
+        const last = messages[messages.length - 1];
+        if (last && last.role === "user" && typeof last.content === "string") {
+          messages[messages.length - 1] = { ...last, content: last.content + "\n\n" + contextTail };
+        } else {
+          messages.push({ role: "user", content: contextTail });
+        }
+      }
 
       const baseApprover = await buildChatApprover();
       const approver = restrictedSkillTurn ? skillSummaryApprover(baseApprover, formatSkill) : baseApprover;
       let assistantText = "";
+      let autoSaveFailedNotified = false;
 
       // 本轮开始时间 + 使用的模型 —— 供元信息角标（#3）用
-      const turnStartedAt = Date.now();
+      turnStartedAt = Date.now();
       const turnModelName = String(model || "").trim();
-      const turnProviderInfo = (() => {
-        try { return global.WpsAiOpenAI?.getActiveProviderInfo?.() || {}; } catch (e) { return {}; }
-      })();
       // 元信息里显示的短模型名（剥 provider/ 前缀，截 24 字）。
-      const metaModel = turnModelName.replace(/^[a-z]+\//, "").slice(0, 24) || "AI";
+      metaModel = turnModelName.replace(/^[a-z]+\//, "").slice(0, 24) || "AI";
 
       // 时间轴：本轮 AI 容器句柄（懒建，首个相关事件时才落一个 .tl-msg.tl-assistant）；
       // pendingToolSteps 记录 running 中的工具步骤，tool_result 到达时按名配对（同 buildTurnSteps 的配对规则）。
-      let currentTurn = null;
       const pendingToolSteps = [];
+      const stopTurnElapsedTimer = () => {
+        if (turnElapsedTimer) { clearInterval(turnElapsedTimer); turnElapsedTimer = 0; }
+      };
       const ensureTurn = () => {
         if (!currentTurn) {
-          currentTurn = global.WpsAiChatTimeline.beginAssistantTurn({ meta: { model: metaModel }, expandTools: !!currentSettings.showToolCallLogs });
+          currentTurn = global.WpsAiChatTimeline.beginAssistantTurn({
+            meta: { model: metaModel, elapsedMs: Date.now() - turnStartedAt },
+            expandTools: !!currentSettings.showToolCallLogs
+          });
           if (els.chatStream) els.chatStream.appendChild(currentTurn.node);
+          chatLiveTurnRef = currentTurn;
+          if (!turnElapsedTimer) {
+            turnElapsedTimer = setInterval(() => {
+              if (!currentTurn) { stopTurnElapsedTimer(); return; }
+              try { currentTurn.setMeta({ model: metaModel, elapsedMs: Date.now() - turnStartedAt }); } catch (e) {}
+            }, 1000);
+          }
+          try { renderTodoPanel(); } catch (e) {}
         }
         chatFollowBottom();
         return currentTurn;
@@ -10008,6 +12311,9 @@
           // 截断，把靠前的思考/工具事件全丢掉，回放只剩尾部答案（时间轴消失）。
           standardEvents.forEach((event) => {
             if (event && (event.type === "message.delta" || event.type === "reasoning.delta")) return;
+            if (event && event.type === "message.end" && (event.role || "assistant") === "assistant" && turnStartedAt > 0 && !Number.isFinite(event.elapsedMs)) {
+              event.elapsedMs = Math.max(0, Date.now() - turnStartedAt);
+            }
             turnEventsV2.push(event);
           });
         } catch (e) {}
@@ -10020,7 +12326,7 @@
               // 推理模型的"思考过程"流式输出 → 时间轴当前轮的思考步骤
               hideThinking();
               // 把最近的思考尾段拼到进度文字后面，类似 Claude Code 那种"…正在推理: 最后几个字"
-              setProgressState("reasoning", `${(ev.fullText || "").length.toLocaleString()} 字符`);
+              renderThinkingMarquee(ev.fullText || "");
               ensureTurn().updateReasoning(ev.fullText || "");
               lastReasoningText = ev.fullText || lastReasoningText;
               if (!reasoningStartTs) reasoningStartTs = Date.now();
@@ -10100,8 +12406,8 @@
                 currentTurn.sealText();
               }
               // generate_image / todo 有各自的专用面板（imageGenPanel / renderTodoPanel），
-              // 不在时间轴里再单独落一个工具步骤，避免重复表达
-              if (ev.name !== "generate_image" && ev.name !== "todo_replace_all" && ev.name !== "todo_patch") {
+              // ask_user_questions 有输入框上方的确认卡片，都不在时间轴里再单独落一个工具步骤，避免重复表达
+              if (ev.name !== "generate_image" && ev.name !== "todo_replace_all" && ev.name !== "todo_patch" && ev.name !== "ask_user_questions") {
                 const turn = ensureTurn();
                 const ref = turn.addToolStep(ev.name, ev.args);
                 pendingToolSteps.push({ name: ev.name, ref });
@@ -10133,11 +12439,27 @@
               if (ev.name === "suggest_quick_actions" && ev.result?.ok) {
                 renderSuggestedActions(ev.result.value?.actions || []);
               }
+              // AI 改动后的自动落盘失败：立刻明确提示用户手动保存，避免关文档后改动丢失
+              if (ev.result?.autoSave && ev.result.autoSave.ok === false && !ev.result.autoSave.skipped && !autoSaveFailedNotified) {
+                autoSaveFailedNotified = true;
+                showMessage(
+                  `AI 改动未能自动保存到磁盘：${ev.result.autoSave.error || "未知原因"}。请立即在 WPS 中手动保存（Ctrl+S / ⌘+S）。`,
+                  "error",
+                  { duration: 8000 }
+                );
+              }
               setProgressState("thinking", `刚完成 ${friendlyToolName(ev.name)}`);
               // 头部进度条已经清楚表达"◆ 思考中 · 刚完成 xxx"，chat stream 不用再叠 dot-typing。
               // 如果下一个事件迟迟不来（罕见），400ms 后再补上气泡，避免"AI 是不是死了"的错觉。
               scheduleDelayedThinking();
               turnEvents.push({ type: "tool_result", name: ev.name, result: ev.result, ts: Date.now() });
+              break;
+            case "status":
+              // 供应商内部的等待重试（限流 / 5xx）：在时间轴底部提示还要等多久，别让用户以为卡死。
+              if (ev.status === "retrying") {
+                setProgressState("retrying", ev.text || "等待上游恢复");
+                scheduleDelayedThinking(400, ev.text || "等待上游恢复");
+              }
               break;
             case "done":
               hideThinking();
@@ -10154,7 +12476,8 @@
               setTimeout(() => { setProgressStatus(null); }, 500);
               break;
         }
-        try { if (els.chatStream) els.chatStream.scrollTop = els.chatStream.scrollHeight; } catch (e) {}
+        // 流式事件刷新后跟随到底部，但用户已往上滚/正在拖滚动条时绝不抢滚动位置
+        try { chatFollowBottom(); } catch (e) {}
       };
 
       // 包一层重试：网络/5xx/429 等瞬时错误时透明重试，最多 MAX_CHAT_RETRY_ATTEMPTS 次。
@@ -10164,6 +12487,15 @@
       let chatAttempts = 0;
       // 清掉上一轮可能残留的待发送图片（中止/异常路径），避免跨轮串图
       try { global.WpsAiToolImages?.clear?.(); } catch (e) {}
+      const pipelineMaxRounds = (() => {
+        if (!pipelineWriteTurn) return 1;
+        const n = global.WpsAiDocPipeline?.getState?.()?.writeSections?.length || 1;
+        return Math.min(12, Math.max(1, n));
+      })();
+      let pipelineRemaining = pipelineWriteTurn ? pipelineMaxRounds : 0;
+      let pipelineStalled = false;
+      for (let round = 0; round < pipelineMaxRounds; round += 1) {
+      const pipelineEventMark = turnEvents.length;
       for (let attempt = 1; attempt <= MAX_CHAT_RETRY_ATTEMPTS; attempt += 1) {
         chatAttempts = attempt;
         if (signal.aborted) throw new DOMException("Aborted", "AbortError");
@@ -10176,8 +12508,24 @@
             tools,
             signal,
             thinkingLevel,
-            maxIterations: restrictedSkillTurn ? Math.min(currentSettings?.maxToolIterations || 50, formatSkill ? 12 : 4) : (currentSettings?.maxToolIterations || 50),
+            maxIterations: (() => {
+              const raw = typeof currentSettings?.maxToolIterations === "number" ? currentSettings.maxToolIterations : 150;
+              if (restrictedSkillTurn) {
+                const cap = formatSkill ? 12 : 4;
+                return raw === 0 ? cap : Math.min(raw, cap);
+              }
+              return raw;
+            })(),
             approveTool: approver || undefined,
+            takeSteering: restrictedSkillTurn ? undefined : () => takeSteeringMessages(() => {
+              if (assistantText) chatHistory.push({ role: "assistant", content: assistantText });
+              assistantText = "";
+              currentTurn = null;
+            }, (text) => {
+              turnEvents.push({ type: "user", text, steer: true, ts: Date.now() });
+              const event = global.WpsAiChatEvents?.userMessageEvent?.(text, [], null, { steer: true });
+              if (event) turnEventsV2.push(event);
+            }),
             onEvent: handleStreamEvent
           });
           lastChatError = null;
@@ -10186,6 +12534,16 @@
           lastChatError = e;
           if (e?.name === "AbortError") throw e;
           if (eventsFiredThisAttempt || !isRetryableChatError(e)) throw e;
+          // 超窗口：先把早期轮次压掉，用压缩后的历史重发这一轮，而不是原样再打一次。
+          if (global.WpsAiChatCompress?.isContextOverflow?.(e)) {
+            const comp = global.WpsAiConversations?.getCompression?.() || null;
+            const forced = global.WpsAiChatCompress.plan(chatHistory, comp, { promptTokens: Number.MAX_SAFE_INTEGER });
+            if (!forced) throw e;
+            await scheduleHistoryCompression({ force: true });
+            const applied = global.WpsAiConversations?.getCompression?.();
+            if (!applied || !(applied.upTo > (comp?.upTo || 0))) throw e;
+            messages.splice(1, messages.length - 1, ...sanitizeHistoryForModel(chatHistory.slice(applied.upTo)));
+          }
           if (attempt >= MAX_CHAT_RETRY_ATTEMPTS) {
             throw new Error(`连续重试 ${MAX_CHAT_RETRY_ATTEMPTS} 次仍失败：${e?.message || e}`);
           }
@@ -10198,6 +12556,33 @@
           setProgressState("thinking");
         }
       }
+      if (!pipelineWriteTurn) break;
+      const freshEvents = turnEvents.slice(pipelineEventMark);
+      const writeKind = pipelineStateForTurn?.kind || global.WpsAiDocPipeline?.getState?.()?.kind;
+      const wrote = global.WpsAiDocPipeline?.countWriteResults?.(freshEvents, writeKind) || 0;
+      const writtenNames = writeKind === "ppt"
+        ? ["wpp_render_html_template", "wpp_render_html_deck", "wpp_add_slide", "wpp_replace_shape_text", "wpp_apply_template", "wpp_apply_visual_template"]
+        : ["wps_insert_text", "wps_replace_selection", "wps_replace_paragraph", "wps_replace_document", "wps_insert_table"];
+      const writtenText = freshEvents.filter((ev) => ev && ev.type === "tool_call" && writtenNames.includes(ev.name)).map((ev) => {
+        try { return JSON.stringify(ev.args || ""); } catch (e) { return ""; }
+      }).join("\n");
+      const step = global.WpsAiDocPipeline?.advanceWriteCursor?.(wrote, writtenText);
+      try { renderTodoPanel(); } catch (e) {}
+      pipelineRemaining = step ? step.remaining : 0;
+      if (!step || step.remaining <= 0) break;
+      if (wrote <= 0 || !step.prompt) {
+        pipelineStalled = true;
+        break;
+      }
+      if (assistantText) chatHistory.push({ role: "assistant", content: assistantText });
+      // 下一节不带上一节的长回复，只留一句交接，避免越写到后面提示越长。
+      messages.push({ role: "assistant", content: "本节已写入。" });
+      assistantText = "";
+      messages.push({ role: "user", content: step.prompt });
+      currentTurn = null;
+      showMessage(`继续写下一节（还剩 ${step.remaining}）：${step.title}`, "info", { duration: 4000 });
+      showThinking("继续写下一节");
+      }
 
       if (chatAttempts > 1 && !lastChatError) {
         showMessage(`第 ${chatAttempts} 次重试成功。`, "success");
@@ -10208,11 +12593,29 @@
       if (assistantText) {
         chatHistory.push({ role: "assistant", content: assistantText });
       }
-      // 模型明确报告全部完成却漏调最后一次 todo_patch 时，按本轮成功结果补齐显示。
+      // 同一家供应商的下一问要看见这一轮的工具往返。reasoning 不写入历史。
+      try {
+        const trace = global.WpsAiChatHistory?.traceFromTurnEvents?.(turnEvents) || [];
+        if (trace.length) chatHistory.splice(chatHistory.length - (assistantText ? 1 : 0), 0, ...trace);
+      } catch (e) {}
+      // 阶段机：大纲各节都有一次成功写入才标完成。模型口头说完成不算。
+      if (pipelineWriteTurn) {
+        try {
+          if (!pipelineStalled && pipelineRemaining <= 0) {
+            global.WpsAiDocPipeline?.markDone?.();
+            clearPipelineGateNodes();
+          } else {
+            restorePipelineGateIfNeeded();
+            showMessage("还有章节没写进文档，任务停在清单上。可以点「继续生成」接着写。", "info", { duration: 6000 });
+          }
+          renderTodoPanel();
+        } catch (e) {}
+      }
+      // 模型口头说全部完成时，普通对话可以补齐清单。阶段机写入不许这样收工。
       try {
         const conv = global.WpsAiConversations;
         const state = conv?.getConversationTodos?.();
-        if (global.WpsAiTodoCompletion?.shouldCompleteRemaining(assistantText, state?.todos, turnEvents)) {
+        if (!pipelineWriteTurn && global.WpsAiTodoCompletion?.shouldCompleteRemaining(assistantText, state?.todos, turnEvents)) {
           const id = conv.getCurrentId?.();
           state.todos.forEach((todo) => {
             if (todo.status === "pending" || todo.status === "in_progress") {
@@ -10225,7 +12628,13 @@
     } catch (error) {
       hideThinking();
       // 用户主动中止时，AbortError 不当成错误展示（已经在 stopChat 里展示过"已停止"）
+      followUpPaused = true;
+      renderFollowups();
       const isAbort = error?.name === "AbortError" || /aborted/i.test(error?.message || "");
+      // write 失败/中止：保持 phase=write，挂恢复条，绝不 markDone
+      if (pipelineWriteTurn) {
+        try { restorePipelineGateIfNeeded(); } catch (e) {}
+      }
       if (!isAbort) {
         // 优先把「模型不接受图片/附件」的服务端天书翻译成可行动的中文提示
         const mmFriendly = friendlyMultimodalError(error, { model: modelName, hadImages: useImages, hadPdfs: usePdfs });
@@ -10238,16 +12647,57 @@
           if (useImages) setUserCapabilityOverride(learnPid, modelName, "image", false, "learned");
           if (usePdfs) setUserCapabilityOverride(learnPid, modelName, "pdf", false, "learned");
         }
-        // 友好化优先级：多模态拒绝 → 限流（每分钟请求超限）→ 原始报错兜底
-        const friendly = mmFriendly || friendlyRateLimitError(error);
-        // 时间轴：主错误提示走 .tl-error（renderErrorMessage），与新布局一致，不再用旧气泡。
-        const errNode = global.WpsAiChatTimeline.renderErrorMessage(friendly || `错误：${error.message || error}`);
-        if (els.chatStream) {
-          els.chatStream.appendChild(errNode);
-          els.chatStream.scrollTop = els.chatStream.scrollHeight;
+        // 友好化优先级：多模态拒绝 → 余额不足（要充值）→ 限流（等一会）→ 原始报错兜底
+        const friendly = mmFriendly || friendlyQuotaError(error, turnConfig) || friendlyRateLimitError(error);
+        if (error?.code === "MAX_TOOL_ITERATIONS" || error?.code === "LOOP_STALLED") {
+          const card = document.createElement("div");
+          card.className = "chat-continue-card";
+          const isStalled = error.code === "LOOP_STALLED";
+          const title = isStalled ? i18nT("检测到重复停滞，已暂停") : i18nT("已达本轮工具调用上限");
+          const desc = String(error.message || (isStalled ? "工具连续重复或报错，建议换批量方案或调整指令后继续。" : "任务尚未结束，可以点「继续执行」接着完成。"));
+          card.innerHTML = `
+            <div class="chat-continue-card-title">${escapeHtml(title)}</div>
+            <div class="chat-continue-card-desc">${escapeHtml(desc)}</div>
+            <div class="chat-continue-card-actions">
+              <button type="button" class="primary-btn compact-btn" data-continue-action="resume">${escapeHtml(i18nT("继续执行"))}</button>
+              <button type="button" class="ghost-btn compact-btn" data-continue-action="settings">${escapeHtml(i18nT("调整上限"))}</button>
+            </div>`;
+          card.addEventListener("click", (ev) => {
+            const btn = ev.target?.closest?.("[data-continue-action]");
+            if (!btn) return;
+            const act = btn.dataset.continueAction;
+            if (act === "settings") {
+              try { openSettingsModal(); } catch (e) {}
+              return;
+            }
+            if (act === "resume" && !chatBusy) {
+              btn.disabled = true;
+              const prompt = "继续完成刚才未完成的任务，先用一句话概括已完成进度，剩余部分尽量使用批量工具（如 wps_batch_format_paragraphs）一次性处理。";
+              if (els.chatInput) els.chatInput.value = prompt;
+              sendChat().catch(() => {});
+            }
+          });
+          if (els.chatStream) {
+            els.chatStream.appendChild(card);
+            chatFollowBottom();
+          }
+        } else {
+          // 时间轴：主错误提示走 .tl-error（renderErrorMessage），与新布局一致，不再用旧气泡。
+          const errNode = global.WpsAiChatTimeline.renderErrorMessage(friendly || `错误：${error.message || error}`);
+          if (els.chatStream) {
+            els.chatStream.appendChild(errNode);
+            chatFollowBottom();
+          }
         }
       }
     } finally {
+      if (typeof turnElapsedTimer !== "undefined" && turnElapsedTimer) {
+        clearInterval(turnElapsedTimer);
+        turnElapsedTimer = 0;
+      }
+      try {
+        if (currentTurn) currentTurn.setMeta({ model: metaModel, elapsedMs: Date.now() - turnStartedAt });
+      } catch (e) {}
       hideThinking();
       setChatBusy(false);
       currentAbortController = null;
@@ -10258,6 +12708,7 @@
       sessionStats.totalMs += elapsedMs;
       sessionStats.lastMs = elapsedMs;
       updateSessionStatsBadge();
+      try { updateContextRing(); } catch (e) {}
       // 每轮结束把 chatHistory + 本轮事件流同步到当前 conversation
       // 写回 conversations。currentId 为空时 lazy createNew，带上当前 docKey
       // 让新对话挂到正确的文件下（docWatcher 在切文件时会先 clearCurrent）
@@ -10282,6 +12733,11 @@
       try { maybeWarnWeakToolModel(turnEvents, assistantText); } catch (e) {}
       // 技能沉淀提示：多轮 + 有实际操作后，提示用户把这轮总结成可复用技能
       try { tallySkillSuggest(turnEvents); } catch (e) {}
+      try {
+        if (currentTurn?.node) appendHistoryTurnLink(currentTurn.node, turnEvents, turnStartedAt);
+      } catch (e) {}
+      chatLiveTurnRef = null;
+      setTimeout(drainFollowups, 0);
     }
   }
 
@@ -10342,20 +12798,24 @@
       && _skillSuggest.toolTurns >= SKILL_SUGGEST_MIN_TOOLTURNS;
     const show = okHost && enough && !_skillSuggest.dismissed && !chatBusy;
     bar.classList.toggle("hidden", !show);
+    try { syncComposerMeta(); } catch (e) {}
   }
 
   // ---------------- 长对话自动摘要压缩 ----------------
   // 轮末触发：未压缩部分超过阈值（条数/字符）时，把早期消息与旧摘要合并成新摘要，
   // 存到当前对话的 compression 字段。失败静默，下轮自动重试；绝不阻塞聊天主流程。
   let _historyCompressRunning = false;
-  async function scheduleHistoryCompression() {
+  async function scheduleHistoryCompression(opts = {}) {
     if (_historyCompressRunning) return;
     const C = global.WpsAiChatCompress;
     const Conv = global.WpsAiConversations;
     if (!C || !Conv?.getCurrentId?.()) return;
     const convId = Conv.getCurrentId();
     const comp = Conv.getCompression?.() || null;
-    const p = C.plan(chatHistory, comp);
+    const promptTokens = opts.force
+      ? Number.MAX_SAFE_INTEGER
+      : (() => { try { return global.WpsAiTokenUsage?.getLastPromptTokens?.() || 0; } catch (e) { return 0; } })();
+    const p = C.plan(chatHistory, comp, { promptTokens, modelId: els.modelSelect?.value || "" });
     if (!p) return;
     _historyCompressRunning = true;
     try {
@@ -10391,6 +12851,19 @@
     showMessage("设置已保存。", "success");
   }
 
+  // 代理拉取失败后会再尝试直连（给自身带 CORS 的端点用），但浏览器里直连失败多半只是
+  // CORS 的 "Failed to fetch"/"Load failed"，只报直连错误会把代理那次真正的失败原因
+  // （401/404、模型接口返回空列表、超时、端口不通等）吞掉。两条都如实拼进报错。
+  function combineProxyDirectError(proxyError, directError) {
+    const proxyText = String(proxyError?.message || proxyError || "").trim() || "未知错误";
+    const directText = String(directError?.message || directError || "").trim() || "未知错误";
+    const proxyBase = global.WpsAiRuntime?.proxyBase?.() || "";
+    const error = new Error(`本地代理${proxyBase ? `（${proxyBase}）` : ""}失败：${proxyText}；直连重试失败：${directText}`);
+    error.proxyError = proxyError;
+    error.directError = directError;
+    return error;
+  }
+
   // 测试某条 chatProvider 的连通性（被 card 右侧 ⚡ 图标调用，独立于 header 选中状态）
   // 流程：临时把它设为 activeChatModel → 调 listModels → 缓存 → 提示
   // 测试完后保持选中状态（这样用户可以马上从下拉里挑这家的真实模型）
@@ -10416,12 +12889,11 @@
     try {
       return { models: await listChatModelsWithProxyMode(entry, false), useProxy: false };
     } catch (directError) {
-      directError.proxyError = proxyError;
-      throw directError;
+      throw combineProxyDirectError(proxyError, directError);
     }
   }
 
-  async function testSpecificProvider(entry) {
+  async function fetchSpecificProviderModels(entry) {
     if (!entry) return;
     const label = entry.label || entry.id;
     if (!entry.enabled) {
@@ -10433,7 +12905,6 @@
       return;
     }
     // 让 getActiveConfig() 能拿到这条 provider
-    setActiveChatModel(entry.id, entry.defaultModel || "");
     setBusy(true);
     showMessage(`正在测试供应商「${label}」...`, "info");
     const startedAt = Date.now();
@@ -10448,15 +12919,20 @@
       modelsByProvider[entry.id] = models;
       persistModelsCache();
       const picked = models.includes(entry.defaultModel) ? entry.defaultModel : (models[0] || entry.defaultModel || "");
-      if (picked) setActiveChatModel(entry.id, picked);
       populateModelSelector(picked);
       // 更新健康探测记录：⑱ 让用户在卡片上直接看到"最近一次连接成功 / 延迟 XXms"
       recordProviderHealth(entry.id, { ok: true, ms: Date.now() - startedAt, error: null });
       // 重新渲染卡片：让默认模型 input 的 datalist 同步到最新模型列表，用户可以直接下拉选
       try { renderChatProvidersList(); } catch (e) {}
-      const preview = models.slice(0, 5).join(" / ") + (models.length > 5 ? ` … (+${models.length - 5})` : "");
-      const modelNotice = clearedCodexDefault ? "原默认模型不在列表中，已清空，请重新选择。" : "请在默认模型旁的下拉框中选择。";
-      showMessage(`供应商「${label}」连通正常，返回 ${models.length} 个模型：${preview}。${modelNotice}`, "success", { duration: 6000 });
+      const target = Array.from(els.chatProvidersList.querySelectorAll('.chat-provider-card')).find((card) => card.dataset.providerId === entry.id);
+      showMessage(i18nT("已更新 {n} 个模型", { n: models.length }), "success", { duration: 2500 });
+      if (target) {
+        const notice = document.createElement("p");
+        notice.className = "provider-fetch-notice";
+        notice.textContent = i18nT("已更新 {n} 个模型", { n: models.length });
+        if (clearedCodexDefault) notice.textContent += " · " + i18nT("请重新选择默认模型");
+        target.appendChild(notice);
+      }
     } catch (error) {
       recordProviderHealth(entry.id, { ok: false, ms: Date.now() - startedAt, error: error?.message || String(error) });
       try { renderChatProvidersList(); } catch (e) {}
@@ -10464,6 +12940,56 @@
     } finally {
       setBusy(false);
       renderProviderState();
+    }
+  }
+
+  async function testSpecificProvider(entry) {
+    if (!entry) return;
+    const overlay = document.createElement("div");
+    overlay.className = "modal-overlay provider-test-overlay";
+overlay.innerHTML = `<div class="modal-card provider-test-card" role="dialog" aria-modal="true" aria-labelledby="providerTestTitle"><div class="modal-header"><h3 id="providerTestTitle">测试对话</h3><button type="button" class="modal-close" aria-label="关闭">×</button></div><div class="modal-body"><p data-role="status" aria-live="polite">正在测试…</p><dl><dt>供应商</dt><dd data-role="provider"></dd><dt>模型</dt><dd data-role="model"></dd><dt>服务地址</dt><dd data-role="endpoint"></dd><dt>请求内容</dt><dd>你好</dd><dt>耗时</dt><dd data-role="duration">—</dd><dt>响应 / 错误</dt><dd data-role="response">—</dd></dl></div></div>`;
+    const field = (name) => overlay.querySelector(`[data-role="${name}"]`);
+    field("provider").textContent = entry.label || entry.id;
+    field("model").textContent = entry.defaultModel || "未配置";
+    field("endpoint").textContent = providerEndpointText(entry);
+    const controller = new AbortController();
+    let closed = false;
+    const close = () => { closed = true; controller.abort(); overlay.remove(); };
+    overlay.querySelector(".modal-close").addEventListener("click", close);
+    overlay.addEventListener("click", (event) => { if (event.target === overlay) close(); });
+    document.body.appendChild(overlay);
+    const started = Date.now();
+    const timer = setInterval(() => { field("duration").textContent = `${Date.now() - started} ms`; }, 100);
+    let output = "";
+    try {
+      if (!entry.defaultModel) throw new Error("请先填写默认模型。");
+      const provider = global.WpsAiProviderRegistry.buildProvider(Object.assign({}, entry));
+      await provider.ensureReady?.();
+      const request = { model: entry.defaultModel, messages: [{ role: "user", content: "你好" }], maxTokens: 128, signal: controller.signal };
+      field("response").textContent = "";
+      const reply = typeof provider.streamChat === "function"
+        ? await provider.streamChat(Object.assign({}, request, { onToken: (token) => {
+          if (closed) return;
+          output += token;
+          field("response").textContent = output;
+          field("response").scrollTop = field("response").scrollHeight;
+        } }))
+        : await provider.chat(request);
+      if (closed) return;
+      output = output || String(reply || "");
+      if (!output.trim()) throw new Error("模型返回了空响应。");
+      field("status").textContent = "测试成功";
+      field("response").textContent = output;
+      recordProviderHealth(entry.id, { ok: true, ms: Date.now() - started, error: null });
+    } catch (error) {
+      if (closed) return;
+      field("status").textContent = "测试失败";
+      field("response").textContent = (output ? output + "\n\n" : "") + String(error?.message || error).replaceAll(entry.apiKey || "\0", "***");
+      recordProviderHealth(entry.id, { ok: false, ms: Date.now() - started, error: "对话测试失败" });
+    } finally {
+      clearInterval(timer);
+      field("duration").textContent = `${Date.now() - started} ms`;
+      try { renderChatProvidersList(); } catch (e) {}
     }
   }
 
@@ -10847,6 +13373,7 @@
     if (typeof settingsToApply.activeProvider === "string") cloned.activeProvider = settingsToApply.activeProvider;
     if (typeof settingsToApply.operationMode === "string") cloned.operationMode = settingsToApply.operationMode;
     if (typeof settingsToApply.maxToolIterations === "number") cloned.maxToolIterations = settingsToApply.maxToolIterations;
+    if (["queue", "steer"].includes(settingsToApply.followUpMode)) cloned.followUpMode = settingsToApply.followUpMode;
 
     if (settingsToApply.providers && typeof settingsToApply.providers === "object") {
       Object.keys(cloned.providers).forEach((key) => {
@@ -12030,21 +14557,31 @@
     const div = document.createElement("div");
     div.className = "history-entry" + (entry.ok ? "" : " is-error");
     div.dataset.entryId = entry.id;
+    div.setAttribute("role", "button");
+    div.tabIndex = 0;
     const statusCls = entry.ok ? "ok" : "err";
-    const statusTxt = entry.ok ? "✓" : "!";
-    const targetLine = entry.target ? `${entry.target.kind} · ${entry.target.label}` : "—";
+    const statusTxt = entry.ok ? "成功" : "失败";
+    const targetLine = entry.target ? `${entry.target.kind} · ${entry.target.label}` : "";
+    const summaryText = String(entry.resultSummary || "").trim();
 
     div.innerHTML = `
       <div class="history-entry-head">
-        <span class="history-status ${statusCls}" title="${entry.ok ? "成功" : "失败"}">${statusTxt}</span>
+        <span class="history-status ${statusCls}" title="${statusTxt}" aria-label="${statusTxt}"></span>
         <span class="history-entry-name">${escapeHtml(entry.friendlyName || entry.toolName)}</span>
         <span class="history-entry-time">${fmtTime(entry.ts)}</span>
+        <span class="history-entry-more" aria-hidden="true">›</span>
       </div>
-      <div class="history-entry-target">📍 ${escapeHtml(targetLine)}</div>
-      <div class="history-entry-summary">${escapeHtml(entry.resultSummary || "")}</div>
+      ${targetLine ? `<div class="history-entry-target">${escapeHtml(targetLine)}</div>` : ""}
+      ${summaryText ? `<div class="history-entry-summary">${escapeHtml(summaryText)}</div>` : ""}
     `;
 
     div.addEventListener("click", () => openHistoryDetailModal(entry));
+    div.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        openHistoryDetailModal(entry);
+      }
+    });
 
     return div;
   }
@@ -12052,43 +14589,63 @@
   function openHistoryDetailModal(entry) {
     if (!els.historyDetailModal || !els.historyDetailBody) return;
     const hasSnapshots = entry.before || entry.after;
+    const statusCls = entry.ok ? "ok" : "err";
+    const statusTxt = entry.ok ? "执行成功" : "执行失败";
     if (els.historyDetailTitle) {
-      const status = entry.ok ? "✓" : "!";
-      els.historyDetailTitle.textContent = `${status} ${entry.friendlyName || entry.toolName}`;
+      els.historyDetailTitle.textContent = entry.friendlyName || entry.toolName || "改动详情";
     }
+    const targetText = entry.target ? `${entry.target.kind} · ${entry.target.label}` : "—";
+    const paramsJson = JSON.stringify(entry.params || {}, null, 2);
     els.historyDetailBody.innerHTML = `
-      <div class="detail-section">
-        <div class="detail-meta">
-          <span class="detail-meta-row"><span class="detail-label">时间</span><span>${fmtTime(entry.ts)}</span></span>
-          <span class="detail-meta-row"><span class="detail-label">目标</span><span>${escapeHtml(entry.target ? entry.target.kind + " · " + entry.target.label : "—")}</span></span>
-          <span class="detail-meta-row"><span class="detail-label">结果</span><span>${escapeHtml(entry.resultSummary || "")}</span></span>
+      <section class="hd-section hd-meta-section">
+        <div class="hd-status-line ${statusCls}">
+          <span class="hd-status-dot" aria-hidden="true"></span>
+          <span>${statusTxt}</span>
+          <span class="hd-meta-sep">·</span>
+          <span class="hd-time">${fmtTime(entry.ts)}</span>
         </div>
-      </div>
-      <div class="detail-section">
-        <div class="detail-label">工具 / 入参</div>
-        <pre class="detail-pre">${escapeHtml(entry.toolName)}\n${escapeHtml(JSON.stringify(entry.params || {}, null, 2))}</pre>
-      </div>
+        <dl class="hd-meta-grid">
+          <div class="hd-meta-item">
+            <dt>作用目标</dt>
+            <dd>${escapeHtml(targetText)}</dd>
+          </div>
+          <div class="hd-meta-item">
+            <dt>调用工具</dt>
+            <dd><code>${escapeHtml(entry.toolName || "—")}</code></dd>
+          </div>
+          ${entry.resultSummary ? `
+            <div class="hd-meta-item hd-meta-full">
+              <dt>结果摘要</dt>
+              <dd>${escapeHtml(entry.resultSummary)}</dd>
+            </div>
+          ` : ""}
+        </dl>
+      </section>
       ${hasSnapshots ? `
-        <div class="detail-section">
-          <div class="detail-label">改动前 / 改动后</div>
+        <section class="hd-section">
+          <h4 class="hd-section-title">改动对比</h4>
           <div class="history-diff">
-            <div class="history-diff-col">
-              <span class="detail-label before">改动前</span>
+            <div class="history-diff-col is-before">
+              <div class="hd-diff-head">改动前</div>
               ${renderSnapshotHtml(entry.before)}
             </div>
-            <div class="history-diff-col">
-              <span class="detail-label after">改动后</span>
+            <div class="history-diff-col is-after">
+              <div class="hd-diff-head">改动后</div>
               ${renderSnapshotHtml(entry.after)}
             </div>
           </div>
-        </div>
+        </section>
       ` : ""}
       ${entry.error ? `
-        <div class="detail-section">
-          <div class="detail-label">错误</div>
+        <section class="hd-section">
+          <h4 class="hd-section-title hd-section-title-err">错误信息</h4>
           <pre class="detail-pre error">${escapeHtml(entry.error)}</pre>
-        </div>
+        </section>
       ` : ""}
+      <section class="hd-section hd-section-last">
+        <h4 class="hd-section-title">调用参数</h4>
+        <pre class="detail-pre">${escapeHtml(paramsJson)}</pre>
+      </section>
     `;
     els.historyDetailModal.classList.remove("hidden");
     // scroll body 顶
@@ -12292,6 +14849,7 @@
     // 之前 badge=3 但用户只觉得做了 2 次对话，就是因为某个 turn 内 AI 调了 2 个工具。
     const totalN = allEntries.length;
     const shownN = filtered.length;
+    if (els.historyClearBtn) els.historyClearBtn.disabled = totalN === 0;
     const countTurns = (list) => {
       const set = new Set();
       list.forEach((e) => set.add(e.turnId || "_loose:" + e.id));
@@ -12301,13 +14859,13 @@
     const shownTurns = countTurns(filtered);
 
     if (els.historyCount) {
-      // 只显示当前文档的改动数，不再暴露其他文件的累计数
+      // 只显示当前文档的改动数，未保存临时文档固定显示 0，不再暴露其他文件的累计数
       els.historyCount.textContent = hasCurrentDoc
         ? `共 ${shownTurns} 轮（${shownN} 步）`
-        : `共 ${totalTurns} 轮（${totalN} 步）`;
+        : "共 0 轮（0 步）";
     }
     if (els.historyBadge) {
-      const showCount = hasCurrentDoc ? shownTurns : totalTurns;
+      const showCount = hasCurrentDoc ? shownTurns : 0;
       els.historyBadge.textContent = showCount > 99 ? "99+" : String(showCount);
       els.historyBadge.classList.toggle("hidden", showCount === 0);
     }
@@ -12333,7 +14891,7 @@
       if (!hasCurrentDoc) {
         els.historyEmpty.innerHTML = `
           <p><strong>当前文档尚未保存到磁盘</strong></p>
-          <p class="muted">改动记录按文档身份（UUID，跨重命名 / Save As 稳定）分组保存；未保存时暂时按文件路径分组。请先保存文档（Windows/Linux 用 Ctrl+S，macOS 用 ⌘+S），AI 的操作就会关联到这个具体文档。</p>
+          <p class="muted">先保存文档，再让 AI 编辑；改动会记录在这里。</p>
         `;
       } else if (shownN === 0) {
         const fname = currentDocPath ? currentDocPath.split(/[/\\]/).pop() : `文档 ${currentDocId.slice(0, 8)}…`;
@@ -12492,6 +15050,11 @@
   }
 
   function openMaterialLibraryAsDialog() {
+    if (canEmbedFunctionPanels()) {
+      rememberWriterInsertionRange();
+      openMaterialLibraryModal();
+      return;
+    }
     try {
       const base = global.WpsAiAddon?.getUrlPath?.() || "";
       const url = `${base}/taskpane.html?mode=materials`;
@@ -12958,7 +15521,7 @@
         if (opts.allowAiFallback === false) throw e;
       }
     }
-    // —— AI 回退（ToAPI / Codex 桥接由 WpsAiImage.editImage 分发）——
+    // —— AI 回退（ToAPI / Codex 桥接 / Codex OAuth 由 WpsAiImage.editImage 分发）——
     setEditProgressLabel("AI 抠图");
     const prompt = String(opts.prompt || "").trim()
       || "移除背景，只保留主体，输出透明背景 PNG，主体边缘干净、不要残留背景色。";
@@ -13113,7 +15676,7 @@
   function updateCutoutButtonVisibility() {
     let imageProviderType = "";
     try { imageProviderType = (global.WpsAiProviderRegistry?.getImageConfig?.() || {}).type || "toapis"; } catch (e) {}
-    const supportsAiEdit = ["codex-bridge", "toapis", "openai", "openrouter"].includes(imageProviderType);
+    const supportsAiEdit = ["codex-oauth", "codex-bridge", "toapis", "openai", "openrouter", "volc-seedream"].includes(imageProviderType);
     const isCodexBridge = imageProviderType === "codex-bridge";
     const localOk = !!(global.WpsAiLocalMatting && global.WpsAiLocalMatting.isSupported && global.WpsAiLocalMatting.isSupported());
     const show = supportsAiEdit || localOk; // 本地抠图不挑渠道，可用即显示
@@ -14222,14 +16785,20 @@
   let _histTurnBuf = [];
   let _histTurnMeta = null; // 取本轮最后一条带 model/elapsedMs 的 assistant 事件，渲染成 .tl-meta
 
+  // 记录本轮在回放期间的首/末时间戳，旧历史没存 elapsedMs 时也能估算展示总耗时
+  let _histTurnFirstTs = 0;
+  let _histTurnLastTs = 0;
+
   function resetHistoryTurnBuffer() {
     _histTurnBuf = [];
     _histTurnMeta = null;
+    _histTurnFirstTs = 0;
+    _histTurnLastTs = 0;
   }
 
   // generate_image / todo_replace_all / todo_patch 各有专用面板（imageGenPanel / renderTodoPanel），
   // 实时时间轴不给它们建步骤（见 handleStreamEvent 的 tool_call 分支）；回放同样跳过，避免和当初看到的不一致。
-  const HISTORY_HIDDEN_TOOL_NAMES = new Set(["generate_image", "todo_replace_all", "todo_patch"]);
+  const HISTORY_HIDDEN_TOOL_NAMES = new Set(["generate_image", "todo_replace_all", "todo_patch", "ask_user_questions"]);
 
   // 短模型名角标算法，和 live 的 metaModel（runChatTurn 里）保持一致——
   // 存历史时 model 是完整供应商前缀名，回放渲染前统一剥掉。
@@ -14239,7 +16808,14 @@
 
   function pushHistoryTurnEvent(ev, meta) {
     _histTurnBuf.push(ev);
-    if (meta && (meta.model || Number.isFinite(meta.elapsedMs))) _histTurnMeta = meta;
+    const ts = Number(meta?.ts || ev?.ts);
+    if (Number.isFinite(ts) && ts > 0) {
+      if (!_histTurnFirstTs || ts < _histTurnFirstTs) _histTurnFirstTs = ts;
+      if (ts > _histTurnLastTs) _histTurnLastTs = ts;
+    }
+    if (meta && (meta.model || Number.isFinite(meta.elapsedMs))) {
+      _histTurnMeta = Object.assign({}, _histTurnMeta || {}, meta);
+    }
   }
 
   // assistant 文本入队前先按 <think> 拆分（存量历史里部分开源思考模型把思考内联进正文，
@@ -14255,10 +16831,13 @@
 
   // 把攒好的一轮渲染成一个 .tl-msg.tl-assistant（buildTurnSteps + renderAssistantTurn，批量路径）。
   function flushHistoryTurn() {
-    if (_histTurnBuf.length === 0) { _histTurnMeta = null; return; }
+    if (_histTurnBuf.length === 0) { resetHistoryTurnBuffer(); return; }
     const steps = global.WpsAiChatTimeline.buildTurnSteps(_histTurnBuf);
-    const meta = _histTurnMeta
-      ? { model: shortModelNameForHistory(_histTurnMeta.model), elapsedMs: _histTurnMeta.elapsedMs }
+    const computedElapsed = Number.isFinite(_histTurnMeta?.elapsedMs)
+      ? _histTurnMeta.elapsedMs
+      : ((_histTurnFirstTs > 0 && _histTurnLastTs > _histTurnFirstTs) ? (_histTurnLastTs - _histTurnFirstTs) : undefined);
+    const meta = (_histTurnMeta || Number.isFinite(computedElapsed))
+      ? { model: shortModelNameForHistory(_histTurnMeta?.model), elapsedMs: computedElapsed }
       : null;
     resetHistoryTurnBuffer();
     if (steps.length === 0) return;
@@ -14270,11 +16849,11 @@
 
   // 一条 user 事件/块 → 落一条 .tl-msg.tl-user（先把上一轮攒的 AI 步骤 flush 出去）；
   // 快捷指令折叠成可展开操作盒子，旧记录按固定提示词反查。
-  function appendHistoryUserTurn(text, quickActionMeta, attachments) {
+  function appendHistoryUserTurn(text, quickActionMeta, attachments, steer) {
     flushHistoryTurn();
     const qaLabel = inferQuickActionLabel(quickActionMeta, text);
     const node = global.WpsAiChatTimeline.renderUserMessage(
-      qaLabel ? { text: text || "", quickAction: { label: qaLabel, prompt: text || "" } } : { text: text || "" }
+      qaLabel ? { text: text || "", quickAction: { label: qaLabel, prompt: text || "" } } : { text: text || "", steer: !!steer }
     );
     if (els.chatStream) els.chatStream.appendChild(node);
     if (attachments && attachments.length) appendUserAttachmentsPreview(attachments);
@@ -14284,7 +16863,7 @@
     if (!ev) return;
     switch (ev.type) {
       case "user":
-        appendHistoryUserTurn(ev.text, ev.quickAction, ev.attachments);
+        appendHistoryUserTurn(ev.text, ev.quickAction, ev.attachments, ev.steer);
         break;
       case "reasoning":
         pushHistoryTurnEvent({ type: "reasoning", text: ev.text || "" });
@@ -14300,7 +16879,7 @@
         }
         break;
       case "assistant":
-        pushHistoryAssistantEvent(ev.text || "", { model: ev.model, elapsedMs: ev.elapsedMs });
+        pushHistoryAssistantEvent(ev.text || "", { model: ev.model, elapsedMs: ev.elapsedMs, ts: ev.ts });
         break;
     }
   }
@@ -14311,9 +16890,9 @@
       case "text": {
         const role = block.role || "assistant";
         if (role === "user") {
-          appendHistoryUserTurn(block.text, block.quickAction, block.attachments);
+          appendHistoryUserTurn(block.text, block.quickAction, block.attachments, block.steer);
         } else {
-          pushHistoryAssistantEvent(block.text || "", { model: block.model, elapsedMs: block.elapsedMs });
+          pushHistoryAssistantEvent(block.text || "", { model: block.model, elapsedMs: block.elapsedMs, ts: block.ts });
         }
         break;
       }
@@ -14386,6 +16965,7 @@
   }
 
   function startNewConversation({ silent } = {}) {
+    clearFollowups();
     // P2-4：归档前从当前对话抽一条跨对话记忆（复用压缩摘要，失败不阻塞）
     try { global.WpsAiChatMemory?.captureFromConversation?.(global.WpsAiConversations?.getCurrent?.()); } catch (e) {}
     // 当前对话已经自动 sync 过了；这里只需要清状态 + 开新的
@@ -14397,6 +16977,7 @@
     resetSessionStats();
     // 新对话绑定到当前活动文档；切到别的文件就会自动隐藏
     try { global.WpsAiConversations?.createNew?.({ docKey: getCurrentDocKey() }); } catch (e) {}
+    clearPipelineGateNodes();
     renderTodoPanel();
     if (!silent) showMessage("已开始新对话。", "info");
   }
@@ -14404,6 +16985,7 @@
   function switchToConversation(id) {
     const conv = global.WpsAiConversations?.listConversations?.().find((c) => c.id === id);
     if (!conv) return;
+    clearFollowups();
     // 把当前的先保存（即使没改也无所谓，syncMessages 会更新 updatedAt）
     try { global.WpsAiConversations.syncMessages(chatHistory); } catch (e) {}
     // 切换并加载（loadAsActive 现在返回 { messages, events }）
@@ -14411,9 +16993,11 @@
     if (!loaded) return;
     const messages = loaded.messages || (Array.isArray(loaded) ? loaded : []);
     chatHistory.length = 0;
-    messages.forEach((m) => chatHistory.push({ role: m.role, content: m.content }));
+    messages.forEach((m) => chatHistory.push(m));
     resetSkillSuggest();
     rebuildChatStreamFromHistory();
+    renderTodoPanel();
+    restorePipelineGateIfNeeded();
     closeConversationsMenu();
     showMessage(`已切换到对话「${conv.title}」`, "info");
   }
@@ -14425,9 +17009,11 @@
     const isCurrent = global.WpsAiConversations.getCurrentId?.() === id;
     global.WpsAiConversations.deleteById(id);
     if (isCurrent) {
+      clearFollowups();
       // 当前被删了：清屏开新对话
       chatHistory.length = 0;
       if (els.chatStream) els.chatStream.innerHTML = "";
+      clearPipelineGateNodes();
       renderTodoPanel();
     }
     // 不主动关闭菜单，方便连续删
@@ -14446,10 +17032,14 @@
     const docKey = isConversationsDialog ? conversationsDialogDocKey() : getCurrentDocKey();
     // legacyDocKey：docKey 是新式 "id:<uuid>" 时把之前按裸路径存的老对话一并算命中并升级
     const legacyDocKey = (!isConversationsDialog && docKey.startsWith("id:")) ? (global.WpsAiBackup?.getCurrentDocPath?.() || "") : "";
-    const list = global.WpsAiConversations?.listConversations?.({ docKey, legacyDocKey }) || [];
+    const query = (document.getElementById("conversationSearch")?.value || "").trim().toLowerCase();
+    const list = (global.WpsAiConversations?.listConversations?.({ docKey, legacyDocKey }) || [])
+      .filter((c) => (c.messages || []).some((m) => m.role === "user"))
+      .filter((c) => !query || `${c.title || ""} ${c.docName || ""} ${c.docPath || ""}`.toLowerCase().includes(query));
     const currentId = global.WpsAiConversations?.getCurrentId?.();
     els.conversationsMenuList.innerHTML = "";
     if (list.length === 0) {
+      if (els.conversationsMenuEmpty) els.conversationsMenuEmpty.textContent = query ? "没有找到匹配的对话" : "还没有历史对话";
       if (els.conversationsMenuEmpty) els.conversationsMenuEmpty.classList.remove("hidden");
       return;
     }
@@ -14476,11 +17066,12 @@
       item.className = "conversation-item" + (c.id === currentId ? " active" : "");
       item.dataset.id = c.id;
       const count = (c.messages || []).filter((m) => m.role === "user").length;
-      const time = c.updatedAt ? fmtTime(c.updatedAt) : "";
+      const time = c.updatedAt ? new Date(c.updatedAt).toLocaleString() : "";
+      const documentName = c.docName || (c.docPath ? String(c.docPath).split(/[/\\]/).pop() : "");
       item.innerHTML = `
         <div class="conversation-item-main">
           <div class="conversation-item-title">${escapeHtmlSafe(c.title || "新对话")}</div>
-          <div class="conversation-item-meta">${count} 轮 · ${escapeHtmlSafe(time)}</div>
+          <div class="conversation-item-meta">${documentName ? `${escapeHtmlSafe(documentName)} · ` : ""}${count} 轮 · ${escapeHtmlSafe(time)}</div>
         </div>
         <button type="button" class="conversation-item-delete icon-btn" title="删除此对话">×</button>
       `;
@@ -14531,6 +17122,7 @@
 
   // 优先用 ShowDialog 开独立系统窗口（脱离面板、浮在文档上）；无 ShowDialog 退回面板内居中弹窗
   function openConversationsAsDialog() {
+    if (canEmbedFunctionPanels()) return false;
     try {
       const app = global.WpsAiAddon?.getApplicationSync?.();
       if (app && typeof app.ShowDialog === "function") {
@@ -14559,6 +17151,15 @@
   }
 
   function bindConversations() {
+    document.getElementById("conversationSearch")?.addEventListener("input", renderConversationsMenu);
+    document.querySelectorAll("#chatEmptyGuide [data-prompt]").forEach((button) => {
+      button.addEventListener("click", () => {
+        if (!els.chatInput) return;
+        els.chatInput.value = button.dataset.prompt || "";
+        els.chatInput.dispatchEvent(new Event("input", { bubbles: true }));
+        els.chatInput.focus();
+      });
+    });
     if (els.newConversationBtn) {
       els.newConversationBtn.addEventListener("click", () => startNewConversation());
     }
@@ -14586,23 +17187,27 @@
       }
     });
 
-    // 首次进入：current 对话必须跟当前文档匹配才灌进 chatHistory，否则当成新会话
+    // 首次进入：只有具名/已落盘文档（docKey 非空）才恢复上次会话；新建未保存临时文档默认开新对话，避免串入上一份临时文档的聊天记录
     try {
       const docKey = getCurrentDocKey();
       const legacyDocKey = docKey.startsWith("id:") ? (global.WpsAiBackup?.getCurrentDocPath?.() || "") : "";
-      const current = global.WpsAiConversations?.getCurrentForDoc?.(docKey, legacyDocKey);
+      const current = docKey ? global.WpsAiConversations?.getCurrentForDoc?.(docKey, legacyDocKey) : null;
       if (current && current.messages && current.messages.length > 0) {
-        current.messages.forEach((m) => chatHistory.push({ role: m.role, content: m.content }));
+        current.messages.forEach((m) => chatHistory.push(m));
         rebuildChatStreamFromHistory();
+        restorePipelineGateIfNeeded();
       } else {
         // currentId 指向不属于当前文件的旧对话 → 清掉，让下次发消息走 lazy createNew
         try { global.WpsAiConversations?.clearCurrent?.(); } catch (e) {}
+        clearPipelineGateNodes();
         renderTodoPanel();
       }
     } catch (e) {}
 
     // 启动文档切换监听：每 1.5s 探一次活动文档；变了就保存旧对话 + 开新空会话
     startDocWatcher((newKey, oldKey) => {
+      functionWorkspace?.close();
+      clearFollowups();
       try { global.WpsAiConversations?.syncMessages?.(chatHistory); } catch (e) {}
       // P2-4：切文档归档旧对话时抽记忆
       try { global.WpsAiChatMemory?.captureFromConversation?.(global.WpsAiConversations?.getCurrent?.()); } catch (e) {}
@@ -14613,12 +17218,14 @@
       // 新文件 → 看有没有它的现存对话，有就加载、没有就空着等用户发消息时再 createNew
       const conv = global.WpsAiConversations?.getCurrentForDoc?.(newKey);
       if (conv && conv.messages && conv.messages.length > 0) {
-        conv.messages.forEach((m) => chatHistory.push({ role: m.role, content: m.content }));
+        conv.messages.forEach((m) => chatHistory.push(m));
         rebuildChatStreamFromHistory();
+        restorePipelineGateIfNeeded();
       } else {
         // 不主动 createNew —— 等用户真发消息时 syncMessages 触发 lazy 创建（带新 docKey）
         // 这样切到没用过的文件就是真正"全空"，不留空壳对话
         try { global.WpsAiConversations?.clearCurrent?.(); } catch (e) {}
+        clearPipelineGateNodes();
         renderTodoPanel();
       }
       // 通知 UI 刷新历史 / 改动记录角标（这俩本就按 docKey 过滤）
@@ -14704,30 +17311,51 @@
     const sel = els.ribbonPositionSelect;
     if (!sel || sel.dataset.positionBound === "1") return;
     sel.dataset.positionBound = "1";
-    const base = global.WpsAiRuntime?.proxyBase?.() || "http://127.0.0.1:3890";
+    const endpoint = () => (global.WpsAiRuntime?.proxyBase?.() || "http://127.0.0.1:3890") + "/ribbon-position";
+    let savedPosition = sel.value;
     const t = (s) => global.WpsAiI18n?.t?.(s) || s;
-    fetch(base + "/ribbon-position").then((res) => {
+    fetch(endpoint()).then((res) => {
       if (!res.ok) throw new Error("load failed");
       return res.json();
     }).then((data) => {
       sel.value = data.position;
+      savedPosition = data.position;
       sel.disabled = false;
     }).catch(() => showMessage(t("无法读取 Ribbon 入口位置，请检查本地服务。"), "error"));
     sel.addEventListener("change", async () => {
       sel.disabled = true;
       try {
-        const res = await fetch(base + "/ribbon-position", {
+        const res = await fetch(endpoint(), {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ position: sel.value })
         });
         if (!res.ok) throw new Error("save failed");
         const data = await res.json();
         sel.value = data.position;
+        savedPosition = data.position;
         showMessage(t("Ribbon 入口位置已保存，重启 WPS 后生效。"), "info", { duration: 6000 });
         sel.disabled = false;
       } catch (e) {
-        showMessage(t("保存 Ribbon 入口位置失败，请检查本地服务并重新打开设置。"), "error");
+        sel.value = savedPosition;
+        showMessage(t("保存失败，请检查后台服务后重试。"), "error");
+      } finally {
+        sel.disabled = false;
       }
+    });
+  }
+
+  // 「恢复默认系统提示词」：主 TaskPane（bindEvents）和独立设置窗口（isSettingsDialog 分支）都要绑；
+  // 之前只在 bindEvents 里绑 → ?mode=settings 窗口里点按钮没反应。
+  function bindSystemPromptReset() {
+    const btn = els.systemPromptResetBtn;
+    if (!btn || btn.dataset.bound === "1") return;
+    btn.dataset.bound = "1";
+    btn.addEventListener("click", () => {
+      const def = global.WpsAiProviderRegistry?.DEFAULT_SYSTEM_PROMPT || "";
+      if (!def) return;
+      if (els.systemPromptInput.value.trim() && !confirm(i18nT("覆盖当前提示词为默认？"))) return;
+      els.systemPromptInput.value = def;
+      showMessage("已恢复为默认系统提示词，记得点保存。", "info");
     });
   }
 
@@ -14771,7 +17399,12 @@
       showMessage("已退出登录。", "info");
     });
 
-    els.saveSettingsBtn.addEventListener("click", saveSettings);
+    els.saveSettingsBtn.addEventListener("click", () => {
+      saveSettings();
+      const inWorkspace = canEmbedFunctionPanels() && functionWorkspace?.isOpen?.()
+        && els.settingsModal && !els.settingsModal.classList.contains("hidden");
+      if (!inWorkspace) closeSettingsModal();
+    });
     // 「保存」按钮：只保存不关闭，方便用户配完一个 provider 接着配下一个不被打断
     els.saveSettingsOnlyBtn?.addEventListener("click", saveSettings);
 
@@ -14791,15 +17424,7 @@
         try { readSettingsFromForm(); persistSettings(); } catch (e) {}
       });
     });
-    if (els.systemPromptResetBtn) {
-      els.systemPromptResetBtn.addEventListener("click", () => {
-        const def = global.WpsAiProviderRegistry?.DEFAULT_SYSTEM_PROMPT || "";
-        if (!def) return;
-        if (els.systemPromptInput.value.trim() && !confirm(i18nT("覆盖当前提示词为默认？"))) return;
-        els.systemPromptInput.value = def;
-        showMessage("已恢复为默认系统提示词，记得点保存。", "info");
-      });
-    }
+    bindSystemPromptReset();
     els.testChatConnBtn.addEventListener("click", testChatConnection);
     if (els.addImageProviderBtn) {
       els.addImageProviderBtn.addEventListener("click", addImageProvider);
@@ -14819,9 +17444,32 @@
 
     // 设置入口走 Tab Bar 上的「设置」tab，header 不再单独放 ⚙ 按钮
 
+    els.chatInput.addEventListener("input", refreshSendEnabled);
+    refreshSendEnabled();
+
     els.chatSendBtn.addEventListener("click", async () => {
       const text = els.chatInput.value.trim();
-      if (!text) return;
+      if (!text && pendingAttachments.length === 0) return;
+      if (chatBusy || _longRewriteRunning || followups.list().length) {
+        const attachments = pendingAttachments.slice();
+        const queueSettings = Object.assign({}, currentSettings);
+        if (_perTurnModelOverride) queueSettings.activeChatModel = global.WpsAiProviderRegistry.encodeActiveChatModel(_perTurnModelOverride.providerId, _perTurnModelOverride.modelId);
+        const queueConfig = global.WpsAiProviderRegistry.getActiveConfig(queueSettings);
+        followups.add(text, {
+          mode: currentSettings.followUpMode,
+          attachments,
+          config: queueConfig,
+          model: _perTurnModelOverride?.modelId || els.modelSelect?.value,
+          docKey: getCurrentDocKey()
+        });
+        if (_perTurnModelOverride) clearPerTurnModelOverride();
+        els.chatInput.value = "";
+        clearAttachments();
+        renderFollowups();
+        if (attachments.length && currentSettings.followUpMode === "steer") showMessage(i18nT("含附件的消息将排队单独发送。"), "info");
+        if (!chatBusy && !_longRewriteRunning) { followUpPaused = false; drainFollowups(); }
+        return;
+      }
       els.chatInput.value = "";
       // 临时模型：override 存在时把 activeChatModel 临时替换本轮用，发送后自动清 override
       // 复原原值，避免"临时"变成"永久"。
@@ -14960,23 +17608,38 @@
   const CHAT_FOLD_KEY = "wpsAiChatFoldMiddle";
   const CHAT_FOLD_TOGGLE_ENABLED = false;
   const CHAT_JUMP_THRESHOLD = 80;
+  const CHAT_BOTTOM_EPS = 4;
 
   function isChatStreamAtBottom() {
     if (!els.chatStream) return true;
     const el = els.chatStream;
     return el.scrollHeight - el.scrollTop - el.clientHeight <= CHAT_JUMP_THRESHOLD;
   }
+  // 严格贴底（容差几像素）：只有真正在底部才算「跟随」，避免用户在离底 80px 内拖动时被反复拽回。
+  function isChatStreamAtBottomExact() {
+    if (!els.chatStream) return true;
+    const el = els.chatStream;
+    return el.scrollHeight - el.scrollTop - el.clientHeight <= CHAT_BOTTOM_EPS;
+  }
 
-  // 流式跟随：贴底时才自动滚到底；用户往上滚（离底 >阈值）就停止跟随，方便边输出边回看历史。
-  // scroll 监听里按当前位置更新；发消息 / 点「跳到最新」时重置为 true 恢复跟随。
+  // 流式跟随：只有贴底时才自动滚到底。用户往上一滚 / 拖滚动条 / 按上方向键，就立刻停止跟随，
+  // 直到用户自己滚回底部、点「最新」或发新消息才恢复。
+  // 所有自动滚动一律走 chatScrollToBottom()，不再在流式事件里直接改 scrollTop，免得和用户拖滚动条打架。
   let chatStickToBottom = true;
+  let chatLastScrollTop = 0;
+  let chatDraggingScrollbar = false;
+  function chatScrollToBottom() {
+    if (els.chatStream) els.chatStream.scrollTop = els.chatStream.scrollHeight;
+  }
   function chatFollowBottom() {
-    if (els.chatStream && chatStickToBottom) els.chatStream.scrollTop = els.chatStream.scrollHeight;
+    if (!els.chatStream || !chatStickToBottom || chatDraggingScrollbar) return;
+    chatScrollToBottom();
   }
 
   function updateChatJumpBtnVisibility() {
     if (!els.chatJumpLatest || !els.chatStream) return;
-    const hide = isChatStreamAtBottom() || !els.chatStream.children.length;
+    // 已脱离跟随时即使离底不到 80px 也要露出「最新」，让用户知道自动滚动已暂停。
+    const hide = !els.chatStream.children.length || (chatStickToBottom && isChatStreamAtBottom());
     els.chatJumpLatest.classList.toggle("hidden", hide);
   }
 
@@ -15145,6 +17808,25 @@
       return `<span class="provider-health-dot ok" title="最近连接成功（${agoStr}，${h.ms}ms）"></span>`;
     }
     return `<span class="provider-health-dot err" title="最近连接失败（${agoStr}）：${escapeHtmlSafe(h.error || "")}"></span>`;
+  }
+
+  // 窄屏时设置侧栏折成顶部横向 tab 条（overflow-x: auto，滚动条隐藏），鼠标滚轮默认只滚纵向，
+  // 在 tab 条上滚轮不会左右移动 → 接管纵向滚轮转成 scrollLeft，露出后面的 tab。
+  function setupSettingsSidebarWheelScroll() {
+    const sidebar = document.querySelector("#settingsModal .settings-sidebar");
+    if (!sidebar || sidebar.dataset.wheelBound === "1") return;
+    sidebar.dataset.wheelBound = "1";
+    sidebar.addEventListener("wheel", (ev) => {
+      // 触控板横向手势（deltaX 为主）交给浏览器原生横向滚动
+      if (Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) return;
+      if (!ev.deltaY) return;
+      // 只接管折成横向 tab 条且有溢出的情况；纵向侧栏保持正常行为
+      if (getComputedStyle(sidebar).flexDirection !== "row") return;
+      if (sidebar.scrollWidth <= sidebar.clientWidth + 1) return;
+      const unit = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? sidebar.clientWidth : 1;
+      sidebar.scrollLeft += ev.deltaY * unit;
+      ev.preventDefault();
+    }, { passive: false });
   }
 
   // ---- Settings 搜索：跨面板 label / field / small 文本模糊匹配 ----
@@ -15413,6 +18095,7 @@
       bar.classList.add("hidden");
       if (els.chatModelOverrideBtn) els.chatModelOverrideBtn.classList.remove("active");
     }
+    try { syncComposerMeta(); } catch (e) {}
   }
 
   function clearPerTurnModelOverride() {
@@ -15503,14 +18186,47 @@
     pinChatSessionStats();
     // 跳到最新：滚动时判断是否偏离底部；点击滚到底部
     els.chatStream.addEventListener("scroll", () => {
-      chatStickToBottom = isChatStreamAtBottom(); // 用户往上滚→脱离跟随；滚回底部→恢复跟随
+      const el = els.chatStream;
+      const top = el.scrollTop;
+      const atExactBottom = isChatStreamAtBottomExact();
+      // 位置变小（内容没缩、是视口往上移）→ 用户在上翻或拖滚动条，立刻停止跟随；
+      // 只有真正滚回底部（或内容收缩被夹回底部）才恢复跟随。
+      if (top < chatLastScrollTop - 1 && !atExactBottom) chatStickToBottom = false;
+      else if (atExactBottom && !chatDraggingScrollbar) chatStickToBottom = true;
+      chatLastScrollTop = top;
       updateChatJumpBtnVisibility();
     });
+    // 向上滚轮：不等 scroll 事件，立刻停止跟随（流式内容增长不会把视口拽回去）
+    els.chatStream.addEventListener("wheel", (ev) => {
+      if (ev.deltaY < 0) chatStickToBottom = false;
+    }, { passive: true });
+    // 按住滚动条拖动：按下那一刻就暂停自动滚动，松手时仍贴底才恢复跟随。
+    // Chromium/CEF 里点滚动条时事件目标是滚动容器本身，且落在右侧滚动条槽内。
+    els.chatStream.addEventListener("pointerdown", (ev) => {
+      if (ev.target !== els.chatStream) return;
+      const rect = typeof els.chatStream.getBoundingClientRect === "function" ? els.chatStream.getBoundingClientRect() : null;
+      if (!rect) return;
+      if (ev.clientX >= rect.right - 24) {
+        chatDraggingScrollbar = true;
+        chatStickToBottom = false;
+        updateChatJumpBtnVisibility();
+      }
+    });
+    const endScrollbarDrag = () => {
+      if (!chatDraggingScrollbar) return;
+      chatDraggingScrollbar = false;
+      chatStickToBottom = isChatStreamAtBottomExact();
+      if (els.chatStream) chatLastScrollTop = els.chatStream.scrollTop;
+      updateChatJumpBtnVisibility();
+    };
+    window.addEventListener("pointerup", endScrollbarDrag);
+    window.addEventListener("pointercancel", endScrollbarDrag);
     if (els.chatJumpLatest) {
       els.chatJumpLatest.addEventListener("click", () => {
         if (!els.chatStream) return;
         chatStickToBottom = true; // 显式跳到底部→恢复跟随
-        els.chatStream.scrollTop = els.chatStream.scrollHeight;
+        chatScrollToBottom();
+        chatLastScrollTop = els.chatStream.scrollTop;
         updateChatJumpBtnVisibility();
       });
     }
@@ -15545,6 +18261,10 @@
     const bootElapsed = () => Math.round((global.performance?.now?.() ?? Date.now()) - bootT0);
     bindElements();
     installStartupPasteGuards();
+    // 独立 AI 排版预览窗先露出弹窗骨架，避免等待 /kv/all 灌库期间整窗白屏
+    if (isFormatPreviewDialog) {
+      els.formatPreviewModal?.classList.remove("hidden");
+    }
     updateProxyStatusBadge({ scanOnFail: true }).catch(() => {});
 
     // 修 Task5：先把 WpsAiStore 的内存 Map hydrate 好（sqlite via proxy /kv/all，
@@ -15612,6 +18332,8 @@
     setupModelOverrideControls();
     setupChatSlashCommands();
     setupSettingsSearch();
+    setupSettingsSidebarWheelScroll();
+    setupFunctionWorkspace();
 
     // 修 #13: 监听同源其他窗口的 cache 清空广播。
     // 主 TaskPane 清空 → dialog 收到 storage 事件 → 把当前 htmlPreviewState.id 置 null（变新建模式），
@@ -15838,16 +18560,41 @@
 
     if (isFormatPreviewDialog) {
       bindFormatPreviewModal();
+      bindFormatTemplateControls();
       let req = null;
+      let readErr = null;
       try {
         const raw = localStorage.getItem(FORMAT_PREVIEW_DIALOG_REQUEST_KEY);
         if (raw) req = JSON.parse(raw);
-      } catch (e) {}
-      if (req?.text || req?.paragraphs) {
-        prepareFormatPreview({ text: req.text || "", paragraphs: req.paragraphs || [], selection: req.selection || null });
-      } else {
+      } catch (e) { readErr = String(e?.message || e || ""); }
+      try {
+        global.WpsAiAddon?.debugLog?.("format-preview:boot", {
+          hasReq: !!req,
+          textLen: String(req?.text || "").length,
+          paraCount: Array.isArray(req?.paragraphs) ? req.paragraphs.length : 0,
+          hasSelection: !!req?.selection,
+          readErr
+        });
+      } catch (_) {}
+      try {
+        if (req?.text || (Array.isArray(req?.paragraphs) && req.paragraphs.length)) {
+          const ok = prepareFormatPreview({ text: req.text || "", paragraphs: req.paragraphs || [], selection: req.selection || null });
+          if (!ok) {
+            renderFormatTemplateControls();
+            els.formatPreviewModal?.classList.remove("hidden");
+          }
+        } else {
+          renderFormatTemplateControls();
+          els.formatPreviewModal?.classList.remove("hidden");
+          showMessage("排版预览数据已过期，请重新点击 ribbon 按钮。", "error", { autoHide: false });
+        }
+      } catch (e) {
+        try {
+          global.WpsAiAddon?.debugLog?.("format-preview:boot-error", { error: String(e?.message || e || "") });
+        } catch (_) {}
+        try { renderFormatTemplateControls(); } catch (_) {}
         els.formatPreviewModal?.classList.remove("hidden");
-        showMessage("排版预览数据已过期，请重新点击 ribbon 按钮。", "error", { autoHide: false });
+        showMessage(`打开排版预览失败：${e?.message || e}`, "error", { autoHide: false });
       }
       window.addEventListener("beforeunload", () => {
         if (formatPreviewDialogResultWritten) return;
@@ -15967,6 +18714,8 @@
           try { readSettingsFromForm(); persistSettings(); } catch (e) {}
         });
       });
+      // 修订模式开关：独立设置窗口里也要即时持久化并同步文档修订状态
+      els.reviseModeToggle?.addEventListener("change", onReviseModeToggle);
       // 导出 / 导入配置（程序信息 panel 的两个按钮）—— 之前只在主 TaskPane bindEvents 里绑，
       // 而设置实际只通过 dialog 模式打开，所以这里也得绑一份。
       els.exportSettingsBtn?.addEventListener("click", exportSettings);
@@ -16068,10 +18817,20 @@
       // 复制配置 JSON
       els.mcpCopyConfigBtn?.addEventListener("click", async () => {
         const text = els.mcpConfigSnippet?.value || "";
+        els.mcpCopyConfigBtn.disabled = true;
         const ok = await copyToClipboard(text);
+        els.mcpCopyConfigBtn.disabled = false;
+        const hint = document.getElementById("mcpConfigTargetHint");
+        if (hint) hint.textContent = i18nT(ok ? "配置已复制到剪贴板" : "复制失败，请手动选中文本");
         if (ok) showMessage("配置已复制到剪贴板", "success");
         else showMessage("复制失败，请手动选中文本", "error");
       });
+      // 缓存管理（程序信息 → 缓存）静态按钮/自动清理策略、「恢复默认系统提示词」原本只在主面板
+      // 的 bindEvents / bindCachePanel 里绑定，独立设置窗口的 boot 在 isSettingsDialog 分支 return，
+      // 跑不到那批绑定 → ?mode=settings 窗口里这些按钮点了没反应（与历史 addImageProviderBtn 同款）。
+      try { bindCachePanel(); } catch (e) {}
+      try { bindSystemPromptReset(); } catch (e) {}
+      try { els.operationModeSelect?.addEventListener("change", () => renderProviderState()); } catch (e) {}
       // 开发者工具区：默认隐藏，setupDevToolsSection 内部异步问 proxy /install-path 是 dev 才显示
       setupDevToolsSection();
       // 在独立窗口里"打开"就是直接渲染 settings panel + 让 modal 可见
@@ -16138,6 +18897,12 @@
     }
 
     bindTabs();
+    bindHeaderOverflowMenu();
+    bindBrandStatusPopover();
+    bindComposerMetaExpand();
+    bindAskPanel();
+    els.chatPipelineStickyJump?.addEventListener("click", jumpToPipelineGateInStream);
+    try { syncComposerMeta(); syncPipelineSticky(); } catch (e) {}
     bindEvents();
     bindHistory();
     bindQuickPromptModal();
@@ -16230,6 +18995,8 @@
       showMessage(nowFloating ? "已切到浮动窗口。拖窗口边框调大小，再点一次回到右侧停靠。" : "已停靠到右侧。", "info");
     });
     refreshDockToggleUI();
+    refreshPaneCloseUI();
+    els.paneCloseBtn?.addEventListener("click", () => closeMainPane());
     bindFloatingResizeHandles();
     document.querySelectorAll("[data-close-modal]").forEach((node) => {
       node.addEventListener("click", () => closeSettingsModal());
@@ -16297,6 +19064,7 @@
         return `
           <div class="cache-item" data-key="${escapeHtml(it.key)}">
             <code class="cache-item-key" title="${escapeHtml(it.key)}">${escapeHtml(it.key)}</code>
+            <span class="cache-item-impact">${escapeHtml(i18nT(g.safe ? "可重新生成" : "可能无法恢复"))}</span>
             ${ts}
             <span class="cache-item-size">${mod.fmtBytes(it.bytes)}</span>
             <button type="button" class="ghost-btn compact-btn cache-item-clear-btn" data-clear-key="${escapeHtml(it.key)}">清除</button>
@@ -16311,6 +19079,7 @@
             <button type="button" class="ghost-btn compact-btn cache-group-clear-btn" data-clear-group="${escapeHtml(g.label)}">清除本组</button>
           </div>
           <div class="cache-group-body">${rows}</div>
+          <p class="cache-impact">${escapeHtml(i18nT(g.safe ? "临时数据，清理后可重新生成。" : "包含历史或配置，清理后可能无法恢复。"))}</p>
         </div>`);
     }
     // proxy 侧 buckets
@@ -16320,6 +19089,7 @@
         return `
           <div class="cache-item" data-bucket="${escapeHtml(b.name)}">
             <code class="cache-item-key" title="${escapeHtml(b.path || "")}">${escapeHtml(b.label)}</code>
+            <span class="cache-item-impact">${escapeHtml(i18nT(b.safe ? "可重新生成" : "可能无法恢复"))}</span>
             ${chip}
             <span class="cache-item-size">${mod.fmtBytes(b.bytes)} · ${b.itemCount} 项</span>
             <button type="button" class="ghost-btn compact-btn cache-item-clear-btn" data-clear-bucket="${escapeHtml(b.name)}">清除</button>
@@ -16467,20 +19237,27 @@
         setCacheAutoCleanStatus("自动清理已关闭。", "muted");
       }
     };
-    els.cacheAutoCleanEnabled?.addEventListener("change", commit);
-    els.cacheAutoCleanMaxAge?.addEventListener("change", commit);
-    els.cacheAutoCleanMaxSize?.addEventListener("change", commit);
+    const bindOnce = (el, event, fn) => {
+      if (!el || el.dataset.bound === "1") return;
+      el.dataset.bound = "1";
+      el.addEventListener(event, fn);
+    };
+    bindOnce(els.cacheAutoCleanEnabled, "change", commit);
+    bindOnce(els.cacheAutoCleanMaxAge, "change", commit);
+    bindOnce(els.cacheAutoCleanMaxSize, "change", commit);
   }
 
   function bindCachePanel() {
     bindCacheAutoCleanUI();
-    if (els.cacheRefreshBtn) {
+    if (els.cacheRefreshBtn && els.cacheRefreshBtn.dataset.bound !== "1") {
+      els.cacheRefreshBtn.dataset.bound = "1";
       els.cacheRefreshBtn.addEventListener("click", async () => {
         await runCacheAutoCleanIfNeeded();
         await renderCachePanel();
       });
     }
-    if (els.cacheClearSafeBtn) {
+    if (els.cacheClearSafeBtn && els.cacheClearSafeBtn.dataset.bound !== "1") {
+      els.cacheClearSafeBtn.dataset.bound = "1";
       els.cacheClearSafeBtn.addEventListener("click", async () => {
         const mod = global.WpsAiCache;
         if (!mod) return;
@@ -16517,6 +19294,7 @@
     if (els.updateAvailableBadge) {
       const showBadge = !!result?.updateAvailable;
       els.updateAvailableBadge.classList.toggle("hidden", !showBadge);
+      els.brandStatusBtn?.classList.toggle("has-update", showBadge);
       if (showBadge) {
         els.updateAvailableBadge.title = `发现新版本 v${result.latest}（当前 v${result.current}），点击查看`;
       }
@@ -16578,20 +19356,24 @@
   }
 
   async function manuallyCheckForUpdate() {
+    const progress = document.getElementById("updateProgressStatus");
     if (!global.WpsAiUpdater) {
       showMessage("热更新模块未加载", "error");
       return;
     }
     if (els.updateCheckNowBtn) els.updateCheckNowBtn.disabled = true;
+    if (progress) progress.textContent = i18nT("正在检查更新…");
     try {
       const result = await global.WpsAiUpdater.checkForUpdate({ force: true });
       renderUpdateUi(result);
+      if (progress) progress.textContent = i18nT(result.updateAvailable ? "新版本已就绪，可下载并安装。" : "当前版本已是最新。" );
       if (result.updateAvailable) {
         showMessage(`发现新版本 v${result.latest}（当前 v${result.current}）`, "success");
       } else {
         showMessage(`已是最新（v${result.current}）`, "info");
       }
     } catch (e) {
+      if (progress) progress.textContent = i18nT("检查更新失败，请稍后重试。");
       showMessage(`检查更新失败：${e?.message || e}`, "error");
     } finally {
       if (els.updateCheckNowBtn) els.updateCheckNowBtn.disabled = false;
@@ -16605,13 +19387,17 @@
     }
     if (!confirm(`即将下载并安装 v${_latestManifest.version}。\n\n安装会覆盖当前插件文件，完成后需要重启 WPS 让新版本生效。继续吗？`)) return;
     const btn = els.updateDownloadBtn;
+    let installed = false;
     if (btn) { btn.disabled = true; btn.textContent = "下载中…"; }
     try {
       const r = await global.WpsAiUpdater.downloadAndApply(_latestManifest, (p) => {
+        const progress = document.getElementById("updateProgressStatus");
+        if (progress) progress.textContent = i18nT(p.step === "done" ? "更新已安装，请重启 WPS。" : p.step === "extract" ? "正在安装更新…" : "正在下载更新…");
         if (btn && p.step === "extract") btn.textContent = "解压中…";
         if (btn && p.step === "done") btn.textContent = "已完成";
       });
       showMessage(r?.message || "更新已安装，请重启 WPS。", "success", { duration: 8000 });
+      installed = true;
       // 自动开始检查 → 渲染会清掉「有新版本」状态（也可下次启动时清掉）
       try { global.WpsAiUpdater.clearCache(); } catch (e) {}
       // 立即刷 header / about 里的版本号，让用户不用等重启也能看到新版本落地
@@ -16619,11 +19405,13 @@
       try { await loadVersionInfo(); } catch (e) {}
     } catch (e) {
       showMessage(`安装失败：${e?.message || e}`, "error");
+      const progress = document.getElementById("updateProgressStatus");
+      if (progress) progress.textContent = i18nT("安装失败，可重新尝试下载并安装。");
     } finally {
       if (btn) {
         btn.disabled = false;
         btn.textContent = "下载并安装";
-        btn.style.display = "none"; // 安装完成隐藏，下次有新版再出现
+        btn.style.display = installed ? "none" : "";
       }
     }
   }
@@ -16814,7 +19602,8 @@
       const value = String(input?.value || "").trim();
       if (!value) {
         if (optional) continue; // 占位也允许留空，留原文不替换
-        throw new Error(`请先填写「${cleanQuickPromptLabel(ph.label)}」。`);
+        const fieldLabel = els.quickPromptBody?.querySelector(`label[for="quickPromptInput${i}"]`)?.textContent || cleanQuickPromptLabel(ph.label);
+        throw new Error(`请先填写「${fieldLabel}」。`);
       }
       finalPrompt = finalPrompt.replace(ph.raw, value);
     }
@@ -16834,20 +19623,24 @@
 
   function renderQuickPromptForm(payload) {
     if (!els.quickPromptBody) return;
+    document.getElementById("quickPromptError")?.classList.add("hidden");
     const label = payload.label || "快捷操作";
     const optional = !!payload?.optionalInput;
     if (els.quickPromptTitle) els.quickPromptTitle.textContent = label;
     if (els.quickPromptSubtitle) {
+      const descriptions = {
+        helpWrite: "描述要写的内容，完成后插入当前光标位置。",
+        continue: "结合当前文档续写，插入当前光标位置。",
+        qa: "根据当前文档回答问题，回答显示在聊天中。"
+      };
       els.quickPromptSubtitle.textContent = isImageQuickPrompt(payload)
-        ? "输入生图提示词，生成后可选择是否插入当前位置。"
-        : (optional
-          ? "可选择补充要求；不填则直接按默认指令执行。"
-          : "填写必要内容后会自动发送给 AI。");
+        ? "描述图片内容，选择比例和保存方式。"
+        : (payload.host === "wps" ? descriptions[payload.key] : "") || (optional ? "可补充具体要求，也可以直接开始。" : "填写内容后开始处理。");
     }
-    // 「补充要求」可空场景下，把"开始执行"按钮文案改成"直接执行 / 加要求执行"两态——
-    // 用 placeholder 自动联动太复杂，直接长一些的提示更直观
+    // 按操作目的命名主按钮，避免所有表单都显示泛化的「执行」。
     if (els.quickPromptSubmitBtn) {
-      els.quickPromptSubmitBtn.textContent = optional ? "开始执行（可不填）" : "开始执行";
+      const actions = { helpWrite: "开始写作", continue: "开始续写", qa: "提问" };
+      els.quickPromptSubmitBtn.textContent = isImageQuickPrompt(payload) ? "生成图片" : actions[payload.key] || "开始处理";
     }
 
     if (isImageQuickPrompt(payload)) {
@@ -16858,7 +19651,7 @@
         .join("");
       els.quickPromptBody.innerHTML = `
         <div class="quick-prompt-field">
-          <label class="quick-prompt-label" for="quickPromptImageInput">生图提示词</label>
+          <label class="quick-prompt-label" for="quickPromptImageInput">图片内容</label>
           <div class="quick-prompt-input-wrap">
             <textarea id="quickPromptImageInput" class="quick-prompt-image-input" rows="7" placeholder="例如：科技感的报告封面，深蓝色背景，柔和光影，商务风格"></textarea>
             ${quickPromptPasteButton("quickPromptImageInput")}
@@ -16871,7 +19664,7 @@
         <div class="quick-prompt-options">
           <label class="quick-prompt-option">
             <input id="quickPromptInsertAtCursor" type="checkbox" checked />
-            <span>生成后插入到当前位置。不勾选时只生成图片并记录到素材库。</span>
+            <span>生成后插入光标处（图片同时保存到素材库）</span>
           </label>
         </div>
       `;
@@ -16883,8 +19676,8 @@
     if (!placeholders.length) {
       const fieldLabel = optional ? "补充要求（可不填）" : "补充要求";
       const placeholderText = optional
-        ? "想加要求就填，比如：续写 3 段 / 偏学术风格 / 围绕 XX 展开。不填就直接执行。"
-        : "输入要补充给 AI 的内容";
+        ? "例如：接着写下一步计划，控制在 200 字以内"
+        : "填写具体要求";
       els.quickPromptBody.innerHTML = `
         <div class="quick-prompt-field">
           <label class="quick-prompt-label" for="quickPromptInput0">${escapeHtml(fieldLabel)}</label>
@@ -16899,14 +19692,16 @@
     }
 
     els.quickPromptBody.innerHTML = placeholders.map((ph, i) => {
-      const cleanLabel = cleanQuickPromptLabel(ph.label);
+      const fieldLabels = { helpWrite: "写什么", qa: "你的问题" };
+      const cleanLabel = i === 0 && fieldLabels[payload.key] ? fieldLabels[payload.key] : cleanQuickPromptLabel(ph.label);
+      const fieldPlaceholder = cleanQuickPromptLabel(ph.label);
       const isShort = cleanLabel.length <= 18 && !/[，。,.\n]/.test(cleanLabel);
-      const useMultiline = shouldUseMultilineQuickPromptInput(payload);
+      const useMultiline = shouldUseMultilineQuickPromptInput(payload) || ["helpWrite", "qa"].includes(payload.key);
       const control = isShort
         ? (useMultiline
-          ? `<textarea id="quickPromptInput${i}" data-quick-prompt-index="${i}" class="quick-prompt-text-input" rows="5" placeholder="${escapeAttr(cleanLabel)}"></textarea>`
-          : `<input id="quickPromptInput${i}" data-quick-prompt-index="${i}" type="text" placeholder="${escapeAttr(cleanLabel)}" />`)
-        : `<textarea id="quickPromptInput${i}" data-quick-prompt-index="${i}" class="quick-prompt-text-input" rows="${useMultiline ? "5" : "3"}" placeholder="${escapeAttr(cleanLabel)}"></textarea>`;
+          ? `<textarea id="quickPromptInput${i}" data-quick-prompt-index="${i}" class="quick-prompt-text-input" rows="5" placeholder="${escapeAttr(fieldPlaceholder)}"></textarea>`
+          : `<input id="quickPromptInput${i}" data-quick-prompt-index="${i}" type="text" placeholder="${escapeAttr(fieldPlaceholder)}" />`)
+        : `<textarea id="quickPromptInput${i}" data-quick-prompt-index="${i}" class="quick-prompt-text-input" rows="${useMultiline ? "5" : "3"}" placeholder="${escapeAttr(fieldPlaceholder)}"></textarea>`;
       return `
         <div class="quick-prompt-field">
           <label class="quick-prompt-label" for="quickPromptInput${i}">${escapeHtml(cleanLabel)}</label>
@@ -16984,7 +19779,7 @@
     try {
       if (isImageQuickPrompt(payload)) {
         const imagePrompt = String(els.quickPromptBody?.querySelector("#quickPromptImageInput")?.value || "").trim();
-        if (!imagePrompt) throw new Error("请先填写生图提示词。");
+        if (!imagePrompt) throw new Error("请描述图片内容。");
         const insertAtCursor = !!els.quickPromptBody?.querySelector("#quickPromptInsertAtCursor")?.checked;
         const chosenSize = String(els.quickPromptBody?.querySelector("#quickPromptImageSize")?.value || "").trim();
         finalPrompt = buildImageQuickPrompt(payload, imagePrompt, insertAtCursor, chosenSize);
@@ -16992,7 +19787,14 @@
         finalPrompt = buildGenericQuickPrompt(payload);
       }
     } catch (e) {
-      showMessage(e?.message || String(e), "error");
+      const error = document.getElementById("quickPromptError");
+      if (error) {
+        error.textContent = e?.message || String(e);
+        error.classList.remove("hidden");
+      }
+      const empty = Array.from(els.quickPromptBody?.querySelectorAll("textarea, input[type='text']") || []).find((input) => !input.value.trim());
+      empty?.setAttribute("aria-invalid", "true");
+      empty?.focus();
       return;
     }
 
@@ -17013,6 +19815,10 @@
     els.quickPromptSubmitBtn?.addEventListener("click", submitQuickPrompt);
     els.quickPromptCancelBtn?.addEventListener("click", () => closeQuickPromptModal(true));
     els.quickPromptCloseBtn?.addEventListener("click", () => closeQuickPromptModal(true));
+    els.quickPromptBody?.addEventListener("input", (ev) => {
+      document.getElementById("quickPromptError")?.classList.add("hidden");
+      ev.target?.removeAttribute?.("aria-invalid");
+    });
     els.quickPromptModal?.addEventListener("click", (ev) => {
       if (ev.target === els.quickPromptModal) closeQuickPromptModal(true);
     });
@@ -17075,6 +19881,10 @@
   async function openQuickPromptAsDialog(payload) {
     const hydrated = hydrateQuickPromptPayload(payload);
     resetQuickPromptStateIfNeeded();
+    if (canEmbedFunctionPanels()) {
+      rememberWriterInsertionRange();
+      return openQuickPromptInline(hydrated);
+    }
     try {
       const base = global.WpsAiAddon?.getUrlPath?.() || "";
       const url = `${base}/taskpane.html?mode=quickprompt`;
@@ -17120,6 +19930,11 @@
     }
   }
 
+  const _myDialogId = (() => {
+    try { return new URLSearchParams(window.location.search).get("dlg") || ""; } catch (e) { return ""; }
+  })();
+  let _pendingActionTimer = null;
+
   async function consumePendingAction(force) {
     // 组词期间跳过：PluginStorage.getItem 也是一次同步 COM 调用，会清掉输入法组词状态。
     // 跳过只是一次轮询周期的延迟，下一个 tick 会照常消费。
@@ -17131,6 +19946,17 @@
     if (!force && !isPaneVisible()) return;
     const storage = await getPluginStorage();
     if (!storage?.getItem) return;
+    // macOS/Windows 的 ShowDialog 关闭后旧窗口 JS 定时器可能仍在后台运行；
+    // 只允许当前最新打开的 dialog（dlg === lingxi_ai_active_dialog_id）消费 pending action，避免旧窗口抢单导致新窗口无反应。
+    if (_isDetachedPane) {
+      try {
+        const activeId = storage.getItem("lingxi_ai_active_dialog_id") || "";
+        if (activeId && activeId !== _myDialogId) {
+          if (_pendingActionTimer) { clearInterval(_pendingActionTimer); _pendingActionTimer = null; }
+          return;
+        }
+      } catch (e) {}
+    }
     let raw = "";
     try { raw = storage.getItem(PENDING_ACTION_KEY) || ""; } catch (e) { return; }
     if (!raw) return;
@@ -17149,20 +19975,20 @@
       if (storage.removeItem) storage.removeItem(PENDING_ACTION_KEY);
       else storage.setItem(PENDING_ACTION_KEY, "");
     } catch (e) {}
+    try { devLog("ribbon-pending", "consumed", { host: payload.host, key: payload.key, kind: payload.kind, flow: payload.flow, prefill: !!payload.prefill, hasPrompt: !!payload.prompt }); } catch (e) {}
 
-    // 「文件未保存」早判断：ribbon 触发的 AI 动作在 doc 没存到磁盘或有未保存改动时
-    // 直接弹一个独立的提示框（alert）拒绝执行，**不切 Tab、不开弹窗、不在聊天流里留任何痕迹**——
-    // 用户的意图是"提示一下就完了，按钮像没点过一样"。
-    // 只对 wps/wpp/et 文档型宿主生效；PDF / 未识别宿主不拦。
-    // 「PPT 风格预设 / 大纲」这两个纯展示 modal 不需要文档已保存；
-    // 「素材库」虽是展示形态，但里面「插入到文档」按钮会写文档，所以也要校验。
-    const skipSaveCheck = payload.kind === "open-modal"
-      && ["stylePreset", "outline", "parallelTranslate"].includes(payload.modal);
+    // 方案 B + A 兜底：Ribbon 触发的 AI 动作不再用 alert 硬拦未保存文档。
+    // 直发对话指令（无 modal/flow/prefill）交由 tools/registry.js 在实际写入前落盘草稿，避免打开面板时先卡在保存大文档。
+    const isDirectChatAction = !payload.kind && !payload.flow && !payload.prefill && !!payload.prompt;
+    const skipSaveCheck = isDirectChatAction || (payload.kind === "open-modal"
+      && ["stylePreset", "outline", "parallelTranslate"].includes(payload.modal));
     if (!skipSaveCheck) {
       try {
-        const saveState = global.WpsAiBackup?.getCurrentDocSaveState?.();
-        if (saveState && !saveState.ok) {
-          try { alert(saveState.hint); } catch (e) {}
+        const draftRes = await global.WpsAiBackup?.ensureDraftSaved?.("ribbon-action");
+        try { updateDraftBanner(); } catch (e) {}
+        if (draftRes && draftRes.ok === false) {
+          try { devLog("ribbon-pending", "draft-failed", { key: payload.key, error: draftRes.error }); } catch (e) {}
+          try { alert(draftRes.error || "自动保存草稿失败，请先手动保存文档。"); } catch (e) {}
           return;
         }
       } catch (e) { /* 探测失败兜底不拦，照旧分发 */ }
@@ -17253,7 +20079,13 @@
       const label = payload.label
         || global.WpsAiQuickActions?.findByKey?.(payload.host, payload.key)?.label
         || "";
-      runChatTurn(payload.prompt, label ? { quickAction: { label } } : {});
+      try { devLog("ribbon-pending", "runChatTurn", { key: payload.key, label }); } catch (e) {}
+      Promise.resolve(runChatTurn(payload.prompt, label ? { quickAction: { label } } : {}))
+        .catch((err) => {
+          const msg = err?.message || String(err);
+          try { devLog("ribbon-pending", "runChatTurn-error", { key: payload.key, error: msg }); } catch (e) {}
+          try { appendChatMsg("assistant", `执行「${label || payload.key}」失败：${msg}`, { label: "AI", kind: "err" }); } catch (e) {}
+        });
     }
   }
 
@@ -17299,8 +20131,9 @@
   }
 
   function startPendingActionWatcher() {
-    setTimeout(consumePendingAction, 200);
-    setInterval(consumePendingAction, 800);
+    setTimeout(() => consumePendingAction(true), 200);
+    if (_pendingActionTimer) clearInterval(_pendingActionTimer);
+    _pendingActionTimer = setInterval(consumePendingAction, 800);
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) return;
       refreshPaneVisibilityProbe();
@@ -17327,6 +20160,7 @@
   const HTML_PREVIEW_PANE_WIDTH = 960;
 
   function tryExpandTaskPaneForPreview() {
+    if (canEmbedFunctionPanels()) return;
     try {
       const pane = global.WpsAiAddon?.getCurrentTaskPane?.();
       if (!pane) return;
@@ -17340,6 +20174,7 @@
   }
 
   function tryRestoreTaskPaneAfterPreview() {
+    if (canEmbedFunctionPanels()) return;
     if (!htmlPreviewOrigPaneWidth) return;
     try {
       const pane = global.WpsAiAddon?.getCurrentTaskPane?.();
@@ -18022,6 +20857,7 @@
   }
 
   function tryOpenHtmlPreviewAsDialog(opts) {
+    if (canEmbedFunctionPanels()) return false;
     try {
       const base = global.WpsAiAddon?.getUrlPath?.() || "";
       const url = `${base}/taskpane.html?mode=preview`;
@@ -19185,7 +22021,7 @@ ${comp.css || ""}
       "   - 原 cover (title=\"项目背景\", subtitle=\"2024 年 Q3 复盘\") → content：必须填 {\"title\": \"项目背景\", \"body\": \"2024 年 Q3 复盘\"}，title 与 subtitle 的原文一字不改。",
       "   - 切 freeform 时：把所有原文（包括 title、subtitle、body、items 里的每一行、tag、footer 等）**全部**渲染到 freeform 的 HTML 里，不能丢任何一句话。",
       "   如果用户明确说「同时把文案改得更精炼」「重写下标题」之类的指令，才可以改写文字；否则一律保留原文。",
-      "3. **何时用 freeform**（重点）：现有 8 个固定 layout 表达不下原内容、或用户要求精致 / 商务 / 科技 / 杂志感等设计风格时，**直接切到 layout=freeform**，自己写完整 body HTML + CSS，不要硬塞进 stat / quote 这种小容量布局丢数据。freeform 没有字段 schema 约束，data 只有两个 key：",
+      `3. **何时用 freeform**（重点）：现有 ${allLayouts.filter((l) => l !== "freeform").length} 个固定 layout（${allLayouts.filter((l) => l !== "freeform").join(" / ")}）表达不下原内容、或用户要求精致 / 商务 / 科技 / 杂志感等设计风格时，**直接切到 layout=freeform**，自己写完整 body HTML + CSS，不要硬塞进 stat / quote 这种小容量布局丢数据。freeform 没有字段 schema 约束，data 只有两个 key：`,
       "   - `html`: 完整的 body 内容（不要包 <html>/<head>/<body>，stage 已经是 1920×1080 画布）。所有文本必须 HTML-escape（用实体 &amp; / &lt; / &gt; / &quot;）。",
       "   - `css`: 自定义 CSS（可选）。可用全局 CSS 变量：var(--bg) / var(--surface) / var(--primary) / var(--accent) / var(--title-color) / var(--body-color) / var(--title-font) / var(--body-font)。**所有颜色和字体必须用 CSS 变量引用**，不要在 freeform CSS 里硬编码 #RRGGBB 颜色或具体字体名 —— 用户切换全局 PPT 风格时，写死的颜色不会跟着变，整套幻灯片就花了。",
       "   ⚠ **字号必须匹配 PPT 标准磅值**。画布 1920×1080 = 13.333\" → **1pt = 2px**。AI 在脑子里按 PPT pt 思考，转成 px 写到 CSS 里。常用对照（pt → px）：",
@@ -19235,7 +22071,7 @@ ${comp.css || ""}
       if (pendingMsg) pendingMsg.remove();
     } catch (e) {
       if (pendingMsg) pendingMsg.remove();
-      appendPreviewChatMsg("ai-err", `请求失败：${e?.message || e}`);
+      appendPreviewChatMsg("ai-err", friendlyQuotaError(e) || friendlyRateLimitError(e) || `请求失败：${e?.message || e}`);
       return;
     }
 
@@ -21306,7 +24142,7 @@ ${comp.css || ""}
       `\n当前 CSS：\n${String(entry.data?.css || "").slice(0, 4000)}`,
       `\n当前 palette：${JSON.stringify(entry.palette || {}, null, 2)}`,
       "",
-      "字号底线：正文 ≥24px、标题 ≥40px。颜色字体必须用 CSS 变量 var(--primary) 等。",
+      "字号底线（1920×1080，1pt=2px）：正文 ≥28px（14pt）、标题 ≥40px（20pt），任何文字不低于 20px（10pt）。颜色字体必须用 CSS 变量 var(--primary) 等。",
       "**严禁改写文字内容** —— 用户没让你改文案，只让你改视觉。",
       "禁止解释、寒暄、markdown 围栏。第一字符必须是 {，最后字符必须是 }。"
     ].join("\n");
@@ -21598,7 +24434,7 @@ ${comp.css || ""}
       "3. **语义化命名**：name 用 kebab-case 描述\"是什么\"，如 metric-card / status-pill / completed-item / quote-pull / section-eyebrow / gradient-top-bar / corner-deco-orange / icon-cluster-row。",
       "4. **描述清晰**：description 一句话说明用途和适用场景（信息组件描述\"装什么内容\"；装饰组件描述\"用在哪里\"）。",
       "5. CSS 只放该组件相关的样式，颜色 / 字体必须用 `var(--primary)` / `var(--accent)` / `var(--title-color)` / `var(--body-color)` / `var(--surface)` / `var(--bg)` / `var(--title-font)` / `var(--body-font)` 等全局变量，不要硬编码 #RRGGBB（包括装饰组件）。",
-      "6. 字号要符合 PPT 演示尺寸：正文 ≥24px、标题 ≥40px、metric 数字 80-200px（不含装饰组件）。",
+      "6. 字号要符合 PPT 演示尺寸（1920×1080，1pt=2px）：正文 ≥28px（14pt）、标题 ≥40px（20pt）、metric 数字 80-200px（不含装饰组件），任何文字不低于 20px（10pt）。",
       "",
       "**严格只输出一段 raw JSON 数组**，禁止解释、寒暄、markdown 围栏。格式：",
       '[{"name": "metric-card", "description": "...", "html": "<div class=\\"metric-card\\">...</div>", "css": ".metric-card { ... }"}, ...]',
@@ -21626,7 +24462,7 @@ ${comp.css || ""}
       );
     } catch (e) {
       if (btn) { btn.disabled = false; btn.textContent = "提取组件"; }
-      showMessage(`AI 调用失败：${e?.message || e}`, "error");
+      showMessage(`AI 调用失败：${friendlyQuotaError(e) || e?.message || e}`, "error");
       return;
     }
     if (btn) { btn.disabled = false; btn.textContent = "提取组件"; }
@@ -22022,11 +24858,72 @@ ${comp.css || ""}
     listBatches: () => global.WpsAiHtmlCache?.listBatches?.() || []
   };
 
+  // ---- 未保存/临时草稿轻提示条（方案 B + A 兜底）----
+  function updateDraftBanner() {
+    const banner = document.getElementById("chatDraftBanner");
+    const textEl = document.getElementById("chatDraftBannerText");
+    if (!banner || !textEl) return;
+    try {
+      const backup = global.WpsAiBackup;
+      const state = backup?.getCurrentDocSaveState?.();
+      const docPath = state?.docPath || "";
+      const isDraft = !!(docPath && backup?.isDraftPath?.(docPath));
+      if (!state || !state.host || !["wps", "wpp", "et"].includes(state.host)) {
+        banner.classList.add("hidden");
+        return;
+      }
+      if (!state.hasPath) {
+        textEl.textContent = "当前文档未保存到磁盘，修改时会自动存入临时草稿";
+        textEl.title = "点击右侧「另存为…」可立即保存到正式位置";
+        banner.classList.remove("hidden");
+        return;
+      }
+      if (isDraft) {
+        const shortName = String(docPath).split(/[/\\]/).pop() || docPath;
+        textEl.textContent = `临时草稿：${shortName}（建议另存为正式文件）`;
+        textEl.title = docPath;
+        banner.classList.remove("hidden");
+        return;
+      }
+      banner.classList.add("hidden");
+    } catch (e) {
+      banner.classList.add("hidden");
+    }
+  }
+
+  let _draftBannerBound = false;
+  global.WpsAiUpdateDraftBanner = updateDraftBanner;
+  function bindDraftBanner() {
+    if (_draftBannerBound) return;
+    _draftBannerBound = true;
+    const btn = document.getElementById("chatDraftSaveAsBtn");
+    if (btn) {
+      btn.addEventListener("click", () => {
+        try {
+          const res = global.WpsAiBackup?.triggerSaveAsDialog?.();
+          if (res && res.ok === false && !res.cancelled && res.error) {
+            try { alert(res.error); } catch (e) {}
+          }
+        } catch (e) {}
+        setTimeout(updateDraftBanner, 200);
+      });
+    }
+    window.addEventListener("focus", updateDraftBanner);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") updateDraftBanner();
+    });
+    updateDraftBanner();
+  }
+
   // 启动时把绑定注册一次（必须在 bindElements 之后）。
   // 通过 DOMContentLoaded 兜底：如果 bindElements 已跑过就直接调；否则等 DOM ready 再调。
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", () => setTimeout(bindHtmlPreviewModal, 0));
+    document.addEventListener("DOMContentLoaded", () => {
+      setTimeout(bindHtmlPreviewModal, 0);
+      setTimeout(bindDraftBanner, 0);
+    });
   } else {
     setTimeout(bindHtmlPreviewModal, 0);
+    setTimeout(bindDraftBanner, 0);
   }
 })(window);

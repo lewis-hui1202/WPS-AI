@@ -39,6 +39,13 @@
     const out = { ok: !!result.ok };
     if (result.error != null) out.error = clipText(result.error, 1000);
     if (result.value != null) out.value = safeJson(result.value, 3000);
+    // 自动落盘结果不进入模型上下文，但要留给前端提示「未能自动保存」
+    if (result.autoSave && typeof result.autoSave === "object") {
+      const autoSave = { ok: result.autoSave.ok === true, skipped: !!result.autoSave.skipped };
+      if (result.autoSave.error != null) autoSave.error = clipText(result.autoSave.error, 300);
+      if (result.autoSave.reason != null) autoSave.reason = clipText(result.autoSave.reason, 100);
+      out.autoSave = autoSave;
+    }
     return out;
   }
 
@@ -144,13 +151,15 @@
   }
 
   // quickAction={label}：ribbon 快捷指令的模板提示词，回放时折叠成操作盒子
-  function userMessageEvent(text, attachments, quickAction) {
+  // extra.steer：运行中追加的引导消息，实时与回放都渲染成带「补充」标签的用户气泡
+  function userMessageEvent(text, attachments, quickAction, extra) {
     const payload = {
       role: "user",
       text: String(text == null ? "" : text),
       attachments: Array.isArray(attachments) ? attachments : []
     };
     if (quickAction && quickAction.label) payload.quickAction = { label: String(quickAction.label) };
+    if (extra && extra.steer) payload.steer = true;
     return standardEvent("message.end", payload);
   }
 
@@ -165,7 +174,7 @@
         };
       case "message.end":
         if (ev.role === "user") {
-          return { type: "user", text: ev.text || "", attachments: ev.attachments || [], quickAction: ev.quickAction || null, ts: ev.ts };
+          return { type: "user", text: ev.text || "", attachments: ev.attachments || [], quickAction: ev.quickAction || null, steer: !!ev.steer, ts: ev.ts };
         }
         return {
           type: "assistant_text_end",

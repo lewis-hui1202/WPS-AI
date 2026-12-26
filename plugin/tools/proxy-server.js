@@ -1217,54 +1217,35 @@ function proxyRequest(targetUrl, method, headers, body, clientRes, extraOptions 
 //   3. plugin /mcp/poll 拿到 call → 执行 → POST /mcp/result，proxy 把结果回写给挂着的外部 res。
 //
 // 仅本机 IPC，不出网；plugin 不在线时外部 /mcp/call 收到 503。
-const mcpState = {
-  tools: [],                         // 最近一次 plugin 注册的工具清单
-  pluginRegisteredAt: 0,             // plugin 上线时间戳（ms）
-  pendingCalls: new Map(),           // call_id → { res, ts }，外部投递后挂着等结果
-  inboxForPlugin: [],                // plugin /poll 时按 FIFO 出队的 call
-  pollerHolds: []                    // plugin 长轮询的 res 列队（一次取一个）
-};
-const MCP_CALL_TIMEOUT_MS = 60 * 1000;       // 单次 call 等待结果超时
-const MCP_POLL_TIMEOUT_MS = 25 * 1000;       // plugin 长轮询超时（< 30s 避免某些反代关连接）
-const MCP_PLUGIN_STALE_MS = 60 * 1000;       // 超过这个时间没注册就认为 plugin 下线
+// 多面板场景（Word + Excel 等同时打开文小舟）各页面会各起一份 bridge 并同时长轮询：
+// 路由规则（按工具 hosts 元数据 + 实例最近活跃时间）抽到 ./mcp-router.js（可单测）。
+// 这里只保留 HTTP 侧的 pending 表与回写。
+const { createMcpRouter, MCP_CALL_TIMEOUT_MS } = require("./mcp-router.js");
+const mcpRouter = createMcpRouter({ sendJson });
+const mcpPendingCalls = new Map();  // call_id → { res, ts }，外部投递后挂着等结果
 
 function genCallId() {
   return "mc-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6);
 }
 
 function pluginAlive() {
-  return Date.now() - mcpState.pluginRegisteredAt < MCP_PLUGIN_STALE_MS;
+  return mcpRouter.pluginAlive();
 }
 
-// 把一个 call 推给 plugin：若有等待的 poller 立即喂出去；否则塞 inbox 等下次 poll
-function dispatchCallToPlugin(call) {
-  if (mcpState.pollerHolds.length > 0) {
-    const pollerRes = mcpState.pollerHolds.shift();
-    try { sendJson(pollerRes, 200, { ok: true, call }); } catch (e) {}
-  } else {
-    mcpState.inboxForPlugin.push(call);
-  }
-}
-
-// 周期性 GC：超时的 pendingCalls / 长轮询 / inbox
+// 周期性 GC：超时的 pendingCalls / 长轮询
 setInterval(() => {
   const now = Date.now();
   // pending calls 超时
-  mcpState.pendingCalls.forEach((entry, id) => {
+  mcpPendingCalls.forEach((entry, id) => {
     if (now - entry.ts > MCP_CALL_TIMEOUT_MS) {
+      mcpRouter.cancelCall(id);
       try { sendJson(entry.res, 504, { ok: false, error: "plugin 未在 60s 内返回结果" }); } catch (e) {}
-      mcpState.pendingCalls.delete(id);
+      mcpPendingCalls.delete(id);
     }
   });
-  // 长轮询超时：返回空（plugin 收到 204 会立刻发新一轮）
-  while (mcpState.pollerHolds.length > 0) {
-    const r = mcpState.pollerHolds[0];
-    if (now - (r._mcpHoldTs || 0) > MCP_POLL_TIMEOUT_MS) {
-      mcpState.pollerHolds.shift();
-      try { sendJson(r, 200, { ok: true, call: null }); } catch (e) {}
-    } else {
-      break; // FIFO，前面没超时后面也没
-    }
+  // 长轮询超时：返回空（plugin 收到空 call 会立刻发新一轮）
+  for (const r of mcpRouter.gc()) {
+    try { sendJson(r, 200, { ok: true, call: null }); } catch (e) {}
   }
 }, 2000).unref?.();
 
@@ -1530,11 +1511,76 @@ async function extractPdfText(filePath) {
   return result;
 }
 
+// 火山引擎 OpenAPI V4 (HMAC-SHA256) 请求签名。
+// 注意：与 AWS SigV4 不同，火山引擎的 kDate 直接用原始 secretKey，不加前缀。
+function signVolcengineV4({
+  method = "POST",
+  canonicalUri = "/",
+  canonicalQuery = "",
+  host,
+  contentType = "application/json",
+  body = "",
+  accessKey,
+  secretKey,
+  region = "cn-north-1",
+  service = "cv",
+  now = new Date()
+}) {
+  const xDate = now.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
+  const shortDate = xDate.slice(0, 8);
+  const contentSha256 = crypto.createHash("sha256").update(body, "utf8").digest("hex");
+  const canonicalHeaders = [
+    `content-type:${contentType}`,
+    `host:${host}`,
+    `x-content-sha256:${contentSha256}`,
+    `x-date:${xDate}`
+  ].join("\n") + "\n";
+  const signedHeaders = "content-type;host;x-content-sha256;x-date";
+  const canonicalRequest = [
+    String(method).toUpperCase(),
+    canonicalUri || "/",
+    canonicalQuery || "",
+    canonicalHeaders,
+    signedHeaders,
+    contentSha256
+  ].join("\n");
+  const canonicalRequestHash = crypto.createHash("sha256").update(canonicalRequest, "utf8").digest("hex");
+  const algorithm = "HMAC-SHA256";
+  const credentialScope = `${shortDate}/${region}/${service}/request`;
+  const stringToSign = [algorithm, xDate, credentialScope, canonicalRequestHash].join("\n");
+  const hmac = (key, data) => crypto.createHmac("sha256", key).update(data, "utf8").digest();
+  const kDate = hmac(secretKey, shortDate);
+  const kRegion = hmac(kDate, region);
+  const kService = hmac(kRegion, service);
+  const kSigning = hmac(kService, "request");
+  const signature = crypto.createHmac("sha256", kSigning).update(stringToSign, "utf8").digest("hex");
+  const authorization = `${algorithm} Credential=${accessKey}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
+  return { xDate, contentSha256, authorization };
+}
+
 const server = http.createServer(async (req, res) => {
   const { method, url: reqUrl } = req;
   const parsedUrl = new URL(reqUrl, `http://localhost:${PROXY_PORT}`);
   const pathname = parsedUrl.pathname;
   const search = parsedUrl.search;
+
+  // Native dialog layout is local-only and shares the MCP bridge Bearer gate.
+  if (pathname === "/window/layout") {
+    const { localOrigin, createWindowLayout } = require("./window-layout.js");
+    if (!localOrigin(req.headers.origin)) { sendJson(res, 403, { ok: false, error: "local_origin_required" }); return; }
+    setCorsHeaders(res);
+    if (method === "OPTIONS") { res.writeHead(204); res.end(); return; }
+    if (method !== "POST") { sendJson(res, 405, { ok: false, error: "method_not_allowed" }); return; }
+    const gate = mcpcTokenGate.check(req.headers.authorization);
+    if (!gate.ok) { sendJson(res, 401, { ok: false, error: "unauthorized: " + gate.reason }); return; }
+    try {
+      const body = await readBody(req);
+      if (body.length > 8192) { sendJson(res, 413, { ok: false, error: "body_too_large" }); return; }
+      const result = await createWindowLayout()(JSON.parse(body.toString("utf8")));
+      sendJson(res, 200, result);
+    } catch { sendJson(res, 400, { ok: false, error: "invalid_json" }); }
+    return;
+  }
 
   // CORS 预检请求直接响应
   if (method === "OPTIONS") {
@@ -1740,24 +1786,30 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { ok: false, error: "tools 必须是数组" });
         return;
       }
-      mcpState.tools = json.tools;
-      mcpState.pluginRegisteredAt = Date.now();
-      console.log(`[mcp] plugin 注册 ${json.tools.length} 个工具`);
-      sendJson(res, 200, { ok: true, count: json.tools.length });
+      const reg = mcpRouter.register({
+        tools: json.tools,
+        instance: json.instance,
+        host: json.host,
+        activeAt: json.activeAt
+      });
+      console.log(`[mcp] plugin 注册 ${json.tools.length} 个工具` + (reg.legacy ? "（旧版无实例标识）" : ` instance=${json.instance} host=${json.host || "unknown"}`));
+      sendJson(res, 200, { ok: true, count: reg.count });
     } catch (e) {
       sendJson(res, 400, { ok: false, error: e.message });
     }
     return;
   }
 
-  // GET /mcp/poll —— plugin 长轮询。有任务立即返回，没任务挂着直到 25s 超时（GC 兜底）
+  // GET /mcp/poll —— plugin 长轮询（?instance=&host=&activeAt=）。有匹配任务立即返回，没任务挂着直到 25s 超时（GC 兜底）
   if (pathname === "/mcp/poll" && method === "GET") {
-    if (mcpState.inboxForPlugin.length > 0) {
-      const call = mcpState.inboxForPlugin.shift();
-      sendJson(res, 200, { ok: true, call });
-    } else {
-      res._mcpHoldTs = Date.now();
-      mcpState.pollerHolds.push(res);
+    const out = mcpRouter.poll({
+      res,
+      instance: parsedUrl.searchParams.get("instance"),
+      host: parsedUrl.searchParams.get("host"),
+      activeAt: parsedUrl.searchParams.get("activeAt")
+    });
+    if (!out.delivered) {
+      try { res.on("close", () => mcpRouter.dropPoller(res)); } catch (e) {}
     }
     return;
   }
@@ -1768,12 +1820,13 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const json = JSON.parse(body.toString("utf8"));
       const callId = String(json.callId || "");
-      const entry = mcpState.pendingCalls.get(callId);
+      const entry = mcpPendingCalls.get(callId);
       if (!entry) {
         sendJson(res, 404, { ok: false, error: "未知 callId（可能已超时清理）" });
         return;
       }
-      mcpState.pendingCalls.delete(callId);
+      mcpPendingCalls.delete(callId);
+      mcpRouter.result(callId);
       try {
         sendJson(entry.res, 200, {
           ok: !!json.ok,
@@ -1790,15 +1843,15 @@ const server = http.createServer(async (req, res) => {
 
   // GET /mcp/tools —— 外部 MCP bridge 拉取工具清单。plugin 离线时返回 503
   if (pathname === "/mcp/tools" && method === "GET") {
-    if (!pluginAlive()) {
+    if (!pluginAlive() || mcpRouter.getTools().length === 0) {
       sendJson(res, 503, { ok: false, error: "WPS plugin 未连接（请确认 WPS 已打开且插件开启了 MCP 服务）" });
       return;
     }
-    sendJson(res, 200, { ok: true, tools: mcpState.tools });
+    sendJson(res, 200, { ok: true, tools: mcpRouter.getTools() });
     return;
   }
 
-  // POST /mcp/call —— 外部 MCP bridge 投递工具调用，挂着等 plugin 返回结果
+  // POST /mcp/call —— 外部 MCP bridge 投递工具调用，按工具宿主路由到对应面板，挂着等结果
   if (pathname === "/mcp/call" && method === "POST") {
     if (!pluginAlive()) {
       sendJson(res, 503, { ok: false, error: "WPS plugin 未连接" });
@@ -1813,9 +1866,14 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { ok: false, error: "name 必填" });
         return;
       }
+      const resolved = mcpRouter.resolveTarget(name);
+      if (!resolved.ok) {
+        sendJson(res, resolved.status || 503, { ok: false, error: resolved.error });
+        return;
+      }
       const callId = genCallId();
-      mcpState.pendingCalls.set(callId, { res, ts: Date.now() });
-      dispatchCallToPlugin({ callId, name, args });
+      mcpPendingCalls.set(callId, { res, ts: Date.now() });
+      mcpRouter.dispatch({ callId, name, args }, resolved.target);
       // 不在这里写 res；等 /mcp/result 来回写或 GC 超时
     } catch (e) {
       sendJson(res, 400, { ok: false, error: e.message });
@@ -1823,14 +1881,9 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // GET /mcp/status —— UI / bridge 都能查：plugin 是否在线 + 工具个数
+  // GET /mcp/status —— UI / bridge 都能查：plugin 是否在线 + 工具个数 + 在线宿主
   if (pathname === "/mcp/status" && method === "GET") {
-    sendJson(res, 200, {
-      ok: true,
-      pluginAlive: pluginAlive(),
-      toolCount: mcpState.tools.length,
-      registeredAt: mcpState.pluginRegisteredAt || null
-    });
+    sendJson(res, 200, Object.assign({ ok: true }, mcpRouter.status()));
     return;
   }
 
@@ -2818,6 +2871,20 @@ const server = http.createServer(async (req, res) => {
   // 入参：{ path: "...绝对路径..." }
   // 出参：{ ok, base64, name, size, mediaType }
   // 限制：只允许常见可附件类型 + 大小 ≤ 32MB（Anthropic 文档单文件上限）
+  if (pathname === "/printer-status" && method === "GET") {
+    res.setHeader("Cache-Control", "no-store");
+    if (process.platform !== "darwin") {
+      sendJson(res, 200, { ok: true, available: null });
+      return;
+    }
+    // 只返回是否存在打印目标，不向面板披露设备名称。
+    require("child_process").execFile("/usr/bin/lpstat", ["-e"], { timeout: 4000 }, (error, stdout) => {
+      if (error) sendJson(res, 503, { ok: false, error: "无法查询系统打印机" });
+      else sendJson(res, 200, { ok: true, available: !!stdout.trim() });
+    });
+    return;
+  }
+
   if (pathname === "/active-pdf-path" && (method === "GET" || method === "POST")) {
     try {
       const result = findActivePdfPathFromOpenFiles();
@@ -3024,6 +3091,105 @@ const server = http.createServer(async (req, res) => {
       upstream.end();
     } catch (error) {
       console.error("[proxy] /image-edit 失败:", error.message);
+      sendJson(res, 500, { error: error.message });
+    }
+    return;
+  }
+
+  // POST /jimeng-request —— 火山引擎即梦 AI 官方接口（Visual Intelligence OpenAPI V4 HMAC-SHA256 签名转发）
+  // 浏览器/WebView 侧不方便做 Volcengine SigV4 签名且存在 CORS 限制，统一经本地代理签名并转发。
+  if (pathname === "/jimeng-request" && method === "POST") {
+    try {
+      const body = await readBody(req);
+      const json = JSON.parse(body.toString("utf8"));
+      const baseUrl = String(json.baseUrl || "https://visual.volcengineapi.com").trim().replace(/\/+$/, "");
+      const region = String(json.region || "cn-north-1").trim() || "cn-north-1";
+      const service = String(json.service || "cv").trim() || "cv";
+      const action = String(json.action || "").trim();
+      const version = String(json.version || "2022-08-31").trim() || "2022-08-31";
+      const accessKey = String(json.accessKey || "").trim();
+      const secretKey = String(json.secretKey || "").trim();
+      const allowedActions = new Set(["CVSync2AsyncSubmitTask", "CVSync2AsyncGetResult"]);
+      if (!accessKey || !secretKey) {
+        sendJson(res, 400, { error: "accessKey / secretKey 必填" });
+        return;
+      }
+      if (!allowedActions.has(action)) {
+        sendJson(res, 400, { error: `不支持的即梦 Action：${action || "（空）"}` });
+        return;
+      }
+      let targetBase;
+      try {
+        targetBase = new URL(baseUrl);
+      } catch (e) {
+        sendJson(res, 400, { error: `无效的 baseUrl：${baseUrl}` });
+        return;
+      }
+      if (targetBase.protocol !== "https:" && targetBase.protocol !== "http:") {
+        sendJson(res, 400, { error: `不支持的协议：${targetBase.protocol}` });
+        return;
+      }
+
+      const bodyString = typeof json.body === "string"
+        ? json.body
+        : JSON.stringify(json.body && typeof json.body === "object" ? json.body : {});
+      const queryParams = [["Action", action], ["Version", version]].sort((a, b) => a[0].localeCompare(b[0]));
+      const canonicalQuery = queryParams
+        .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+        .join("&");
+      const canonicalUri = targetBase.pathname && targetBase.pathname !== "" ? targetBase.pathname : "/";
+      const host = targetBase.host;
+      const contentType = "application/json";
+      const signed = signVolcengineV4({
+        method: "POST",
+        canonicalUri,
+        canonicalQuery,
+        host,
+        contentType,
+        body: bodyString,
+        accessKey,
+        secretKey,
+        region,
+        service
+      });
+
+      const payloadBuf = Buffer.from(bodyString, "utf8");
+      const transport = targetBase.protocol === "https:" ? https : http;
+      const upstream = transport.request({
+        hostname: targetBase.hostname,
+        port: targetBase.port || (targetBase.protocol === "https:" ? 443 : 80),
+        path: `${canonicalUri}?${canonicalQuery}`,
+        method: "POST",
+        headers: {
+          "Host": host,
+          "Content-Type": contentType,
+          "Content-Length": payloadBuf.length,
+          "X-Date": signed.xDate,
+          "X-Content-Sha256": signed.contentSha256,
+          "Authorization": signed.authorization
+        },
+        timeout: 60000
+      }, (uRes) => {
+        const chunks = [];
+        uRes.on("data", (c) => chunks.push(c));
+        uRes.on("end", () => {
+          setCorsHeaders(res);
+          res.writeHead(uRes.statusCode, { "Content-Type": uRes.headers["content-type"] || "application/json" });
+          res.end(Buffer.concat(chunks).toString("utf8"));
+        });
+      });
+      upstream.on("error", (err) => {
+        console.error("[proxy] /jimeng-request upstream error:", err.message);
+        sendJson(res, 502, { error: err.message });
+      });
+      upstream.on("timeout", () => {
+        try { upstream.destroy(); } catch (e) {}
+        sendJson(res, 504, { error: "即梦接口请求超时" });
+      });
+      upstream.write(payloadBuf);
+      upstream.end();
+    } catch (error) {
+      console.error("[proxy] /jimeng-request 失败:", error.message);
       sendJson(res, 500, { error: error.message });
     }
     return;
@@ -3301,6 +3467,55 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // GET/POST /drafts/prepare —— 为新建未保存文档分配临时草稿目录路径（~/.lingxi-ai/drafts/），并顺手清理 14 天前的旧草稿
+  if (pathname === "/drafts/prepare" && (method === "GET" || method === "POST")) {
+    try {
+      let host = String(parsedUrl.searchParams.get("host") || "").toLowerCase();
+      let rawName = String(parsedUrl.searchParams.get("name") || "");
+      if (method === "POST") {
+        const body = await readBody(req);
+        try {
+          const parsed = body && body.length ? JSON.parse(body.toString("utf8")) : {};
+          if (parsed.host) host = String(parsed.host).toLowerCase();
+          if (parsed.name) rawName = String(parsed.name);
+        } catch (e) {}
+      }
+      const extMap = { wps: ".docx", et: ".xlsx", wpp: ".pptx" };
+      const ext = extMap[host] || ".docx";
+      const draftsDir = path.join(LINGXI_HOME, "drafts");
+      fs.mkdirSync(draftsDir, { recursive: true });
+      // 顺手清理超过 14 天的草稿文件（尽力而为，不阻塞）
+      try {
+        const expireMs = 14 * 24 * 60 * 60 * 1000;
+        const nowMs = Date.now();
+        for (const entry of fs.readdirSync(draftsDir)) {
+          try {
+            const fp = path.join(draftsDir, entry);
+            const st = fs.statSync(fp);
+            if (st.isFile() && nowMs - st.mtimeMs > expireMs) fs.unlinkSync(fp);
+          } catch (e) {}
+        }
+      } catch (e) {}
+      const now = new Date();
+      const pad = (n) => String(n).padStart(2, "0");
+      const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+      const base = rawName.replace(/\.[A-Za-z0-9]{1,8}$/, "").replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").trim() || "草稿";
+      const safeBase = base.slice(0, 60);
+      let fileName = `${stamp}-${safeBase}${ext}`;
+      let targetPath = path.join(draftsDir, fileName);
+      let seq = 1;
+      while (fs.existsSync(targetPath) && seq < 50) {
+        seq += 1;
+        fileName = `${stamp}-${safeBase}-${seq}${ext}`;
+        targetPath = path.join(draftsDir, fileName);
+      }
+      sendJson(res, 200, { ok: true, dir: draftsDir, path: targetPath, fileName });
+    } catch (error) {
+      sendJson(res, 500, { ok: false, error: error.message });
+    }
+    return;
+  }
+
   // GET /doc-backups?docPath=... —— 列出某文档的备份
   if (pathname === "/doc-backups" && method === "GET") {
     try {
@@ -3330,7 +3545,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(404, { "Content-Type": "application/json" });
     res.end(JSON.stringify({
       error: {
-        message: `未知路由: ${pathname}。若刚更新过插件，请重启本地代理（重跑 npm run dev:* 或重装/重启后台服务）。常用：/forward/<encoded-base>/*, /upload-image, /save-local-image-as, /image-edit, /toapis-upload-image, /asset/js/vendor/*, /fetch-remote-image, /fetch-web, /image-search, /active-pdf-path, /load-local-file, /doc-snapshot, /doc-restore, /kv/all, /kv/batch, /kv/merge-list, /kv/merge-object, /kv/stats, /kv/clear`
+        message: `未知路由: ${pathname}。若刚更新过插件，请重启本地代理（重跑 npm run dev:* 或重装/重启后台服务）。常用：/forward/<encoded-base>/*, /upload-image, /save-local-image-as, /image-edit, /toapis-upload-image, /jimeng-request, /asset/js/vendor/*, /fetch-remote-image, /fetch-web, /image-search, /active-pdf-path, /load-local-file, /doc-snapshot, /doc-restore, /kv/all, /kv/batch, /kv/merge-list, /kv/merge-object, /kv/stats, /kv/clear`
       }
     }));
     return;
@@ -3440,6 +3655,7 @@ function startProxyListenLadder(port, attemptsLeft) {
     console.log("  POST /save-local-image-as → 素材预览图片另存为（系统对话框，Linux 无桌面工具时 Node 写 Downloads 兜底）");
     console.log("  POST /local-matting-infer → 本地 Node 执行 ONNX 抠图推理（无 WebAssembly WebView 兜底）");
     console.log("  POST /toapis-upload-image → 上传 base64 图片到 ToAPI /uploads/images 拿公网 URL");
+    console.log("  POST /jimeng-request → 签名转发火山引擎即梦 AI 官方接口（AK/SK SigV4）");
     console.log(`  POST /fetch-remote-image → 服务端代下 http(s) 图片 (绕开 CORS) 返回 dataUrl, 6h 缓存`);
     console.log("  GET  /active-pdf-path → 自动识别 WPS 当前打开的本机 PDF 路径（macOS lsof 兜底）");
     console.log(`  POST /load-local-file → 读取本机文件 base64（≤32MB，PDF/img/txt 白名单）`);

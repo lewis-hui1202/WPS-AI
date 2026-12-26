@@ -6,7 +6,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 function load() {
-  const sandbox = { window: {}, document: {}, console };
+  const sandbox = { window: {}, document: {}, console, URL };
   vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "js", "mcp-client-ui.js"), "utf8"), sandbox);
   return sandbox.window.WpsAiMcpClientUI;
@@ -26,6 +26,13 @@ test("renderToolParams 渲染参数名/类型/必填", () => {
 test("renderToolParams 无参数时给出占位", () => {
   const ui = load();
   assert.match(ui.renderToolParams({ type: "object", properties: {} }), /无参数|—/);
+});
+test("连接配置校验命令与远程地址", () => {
+  const ui = load();
+  assert.ok(ui.validateServiceConfig({ name: "test", type: "stdio", command: " " }, []));
+  assert.ok(ui.validateServiceConfig({ name: "test", type: "sse", url: "file:///tmp/a" }, []));
+  assert.ok(ui.validateServiceConfig({ name: "test", type: "sse", url: "" }, []));
+  assert.strictEqual(ui.validateServiceConfig({ name: "test", type: "sse", url: "http://localhost:3000/sse" }, []), null);
 });
 
 test("renderServiceCard 显示名称/连接状态/工具数", () => {

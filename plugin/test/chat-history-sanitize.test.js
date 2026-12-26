@@ -72,3 +72,28 @@ test("边界：null / 非对象项被安全跳过", () => {
   assert.deepEqual(sanitizeForModel(null), []);
   assert.deepEqual(sanitizeForModel([null, "x", 42, { role: "user", content: "ok" }]), [{ role: "user", content: "ok" }]);
 });
+
+test("同一家供应商连续对话保留工具往返，但不带回 reasoning_content", () => {
+  const { sanitizeForModel } = loadSanitizer();
+  const out = sanitizeForModel([
+    { role: "assistant", content: "", reasoning_content: "先读再写", tool_calls: [{ id: "call_1", type: "function", function: { name: "et_read_range", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "call_1", name: "et_read_range", content: "{\"ok\":true}" }
+  ], { keepTools: true });
+  assert.equal(out[0].tool_calls.length, 1);
+  assert.equal("reasoning_content" in out[0], false);
+  assert.equal(out[1].role, "tool");
+  assert.equal(out[1].tool_call_id, "call_1");
+});
+
+test("一轮事件还原成 tool_calls 加 tool 结果", () => {
+  const { traceFromTurnEvents } = loadSanitizer();
+  const trace = traceFromTurnEvents([
+    { type: "tool_call", name: "et_read_range", args: { range: "A1:B2" } },
+    { type: "tool_result", name: "et_read_range", result: { ok: true, value: { rows: 2 } } },
+    { type: "reasoning", text: "不该进历史" }
+  ]);
+  assert.equal(trace.length, 2);
+  assert.equal(trace[0].tool_calls[0].function.name, "et_read_range");
+  assert.equal(trace[1].role, "tool");
+  assert.match(trace[1].content, /rows/);
+});

@@ -176,9 +176,11 @@
     return text;
   }
 
-  // 有界读取格式元数据：默认优先选区，否则均匀抽样；page 模式按游标分批。
-  async function sampleDocumentFormatting({ scope = "auto", mode = "sample", maxParagraphs = 40, offset = 0, signal } = {}) {
+  // 有界读取格式元数据：默认优先选区，否则均匀抽样；page 模式按游标分批；带时间预算防 60s 超时。
+  async function sampleDocumentFormatting({ scope = "auto", mode = "sample", maxParagraphs = 40, offset = 0, signal, maxDurationMs = 15000 } = {}) {
     const startedAt = Date.now();
+    const budgetMs = Math.max(100, Number(maxDurationMs) || 15000);
+    let lastYieldAt = startedAt;
     const doc = await ensureDocument();
     let paragraphs = null;
     let selected = false;
@@ -196,10 +198,16 @@
     const from = Math.max(0, Math.min(total, Math.floor(Number(offset) || 0)));
     const count = Math.min(limit, mode === "page" ? total - from : total);
     const samples = [];
+    let timedOut = false;
     const safe = (fn) => { try { const v = fn(); return v == null ? null : v; } catch (e) { return null; } };
     for (let n = 0; n < count; n += 1) {
-      if (n % 5 === 0) {
+      if (samples.length > 0 && Date.now() - startedAt >= budgetMs) {
+        timedOut = true;
+        break;
+      }
+      if (n % 5 === 0 && (signal || Date.now() - lastYieldAt >= 100)) {
         await new Promise((resolve) => setTimeout(resolve, 0));
+        lastYieldAt = Date.now();
         if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
       }
       const index = mode === "page" ? from + n + 1 : (count === 1 ? 1 : 1 + Math.floor(n * (total - 1) / (count - 1)));
@@ -208,7 +216,7 @@
         const range = para.Range;
         const style = safe(() => para.Style);
         const font = safe(() => range.Font);
-        const format = safe(() => range.ParagraphFormat);
+        const format = safe(() => para.Format || range.ParagraphFormat);
         samples.push({
           index,
           style: safe(() => String(style?.NameLocal || style?.Name || style || "")),
@@ -222,9 +230,12 @@
         });
       } catch (e) { samples.push({ index, error: "无法读取该段格式" }); }
     }
-    const nextOffset = mode === "page" && from + count < total ? from + count : null;
-    try { global.WpsAiLog?.log?.("format-sampling", { scope: selected ? "selection" : "document", mode, totalParagraphs: total, sampledParagraphs: count, elapsedMs: Date.now() - startedAt }); } catch (e) {}
-    return { scope: selected ? "selection" : "document", mode, totalParagraphs: total, sampledParagraphs: count, nextOffset, samples };
+    const sampledCount = samples.length;
+    const nextOffset = mode === "page" && from + sampledCount < total ? from + sampledCount : null;
+    try { global.WpsAiLog?.log?.("format-sampling", { scope: selected ? "selection" : "document", mode, totalParagraphs: total, sampledParagraphs: sampledCount, timedOut, elapsedMs: Date.now() - startedAt }); } catch (e) {}
+    const out = { scope: selected ? "selection" : "document", mode, totalParagraphs: total, sampledParagraphs: sampledCount, nextOffset, samples };
+    if (timedOut) out.truncated = true;
+    return out;
   }
 
   // 结构化读文档：按顶层段落遍历，每段记 [rangeStart, rangeEnd] + kind。
@@ -601,8 +612,9 @@
     heading2: -3,
     heading3: -4,
     heading4: -5,
-    bullet: -19,
-    numbered: -29,
+    // 修 B26：wdStyleListBullet = -49、wdStyleListNumber = -50（-19/-29 不是列表样式）
+    bullet: -49,
+    numbered: -50,
     quote: -85
   };
 
@@ -639,22 +651,29 @@
     return styleMap[t] || null;
   }
 
-  // 应用模板字体（Name/Size/Bold/Italic，缺省字段不动）
+  // 应用模板字体（Name/Size/Bold/Italic/Color，缺省字段不动）
   function applyTemplateFont(font, s) {
     if (!font || !s) return;
     if (s.font) safeSet(font, "Name", s.font);
     if (Number.isFinite(s.size)) safeSet(font, "Size", s.size);
     if (typeof s.bold === "boolean") safeSet(font, "Bold", s.bold);
     if (typeof s.italic === "boolean") safeSet(font, "Italic", s.italic);
+    if (s.color) {
+      const bgr = global.WpsAiTableThemes?.colorToBgr?.(s.color);
+      if (bgr != null) safeSet(font, "Color", bgr); // Word/WPS Font.Color 为 BGR 整数
+    }
   }
 
-  // 应用模板段落格式（对齐/行距/首行缩进/段前分页）
+  // 应用模板段落格式（对齐/行距/首行缩进/段前段后/段前分页）
   function applyTemplateParagraphFormat(pf, s) {
     if (!pf || !s) return;
     if (typeof s.pageBreakBefore === "boolean") safeSet(pf, "PageBreakBefore", s.pageBreakBefore);
     if (s.align === "center") safeSet(pf, "Alignment", 1);
     else if (s.align === "right") safeSet(pf, "Alignment", 2);
     else if (s.align === "left") safeSet(pf, "Alignment", 0);
+    else if (s.align === "justify") safeSet(pf, "Alignment", 3);          // wdAlignParagraphJustify
+    if (Number.isFinite(s.spaceBefore)) safeSet(pf, "SpaceBefore", s.spaceBefore);
+    if (Number.isFinite(s.spaceAfter)) safeSet(pf, "SpaceAfter", s.spaceAfter);
     if (Number.isFinite(s.lineSpacing)) {
       if (s.lineSpacing === 1.5) safeSet(pf, "LineSpacingRule", 1);       // wdLineSpace1pt5
       else if (s.lineSpacing === 2) safeSet(pf, "LineSpacingRule", 2);    // wdLineSpaceDouble
@@ -809,6 +828,73 @@
     return { replaced: blocks.length };
   }
 
+  // 把主题的单元格样式（字体/字号/加粗/颜色/对齐/行距/首行缩进）写到单个表格单元格。
+  function applyThemeCellStyle(cell, style) {
+    if (!cell || !style) return false;
+    let range = null;
+    try { range = cell.Range; } catch (e) { return false; }
+    if (!range) return false;
+    try { applyTemplateFont(range.Font, style); } catch (e) {}
+    try { applyTemplateParagraphFormat(range.ParagraphFormat || range.Format, style); } catch (e) {}
+    return true;
+  }
+
+  // AI 排版·主题：按「单元格标签识别」结果（[{ tableIndex, tags: 二维标签数组 }]）把主题的单元格样式
+  // 写进真实表格。合并单元格只算一次（优先 Range.Cells 的 RowIndex/ColumnIndex；不可用时退回 Cell(r,c)）。
+  async function applyTableThemeStyles(tableTags, tableStyleMap) {
+    const stats = { tables: 0, cells: 0, failed: 0 };
+    if (!Array.isArray(tableTags) || !tableTags.length || !tableStyleMap) return stats;
+    const TT = global.WpsAiTableThemes;
+    const resolve = typeof TT?.resolveCellStyle === "function"
+      ? TT.resolveCellStyle
+      : (map, tag) => (map && tag && map[tag]) || (map && map.table_body) || null;
+    const doc = await ensureDocument();
+    let tables = null;
+    try { tables = doc.Tables; } catch (e) { return stats; }
+    const tableCount = Number(tables?.Count) || 0;
+    for (const entry of tableTags) {
+      const idx = Number(entry?.tableIndex);
+      if (!Number.isInteger(idx) || idx < 1 || idx > tableCount) continue;
+      const tags = Array.isArray(entry?.tags) ? entry.tags : null;
+      if (!tags) continue;
+      let table = null;
+      try { table = tables.Item(idx); } catch (e) { continue; }
+      stats.tables += 1;
+      let cells = null;
+      try { cells = table.Range?.Cells; } catch (e) {}
+      const cellCount = Number(cells?.Count) || 0;
+      if (cellCount > 0) {
+        for (let i = 1; i <= cellCount; i += 1) {
+          try {
+            const cell = cells.Item(i);
+            const r = Number(cell.RowIndex) - 1;
+            const c = Number(cell.ColumnIndex) - 1;
+            const tag = r >= 0 && c >= 0 ? tags[r]?.[c] : null;
+            const st = resolve(tableStyleMap, tag);
+            if (!st) continue;
+            if (applyThemeCellStyle(cell, st)) stats.cells += 1;
+            else stats.failed += 1;
+          } catch (e) { stats.failed += 1; }
+        }
+        continue;
+      }
+      // 退化路径：逐格 Table.Cell(r, c)（合并单元格会抛错，跳过记失败）
+      const rowCount = Math.min(Number(table.Rows?.Count) || 0, tags.length);
+      const colCount = Number(table.Columns?.Count) || 0;
+      for (let r = 0; r < rowCount; r += 1) {
+        for (let c = 0; c < colCount; c += 1) {
+          const st = resolve(tableStyleMap, tags[r]?.[c]);
+          if (!st) continue;
+          try {
+            if (applyThemeCellStyle(table.Cell(r + 1, c + 1), st)) stats.cells += 1;
+            else stats.failed += 1;
+          } catch (e) { stats.failed += 1; }
+        }
+      }
+    }
+    return stats;
+  }
+
   // 分段范围替换：只动 kind=paragraph 的段落，表格 / 图片 / 特殊段落一律跳过。
   //   - segments: readDocumentStructure() 返回的段落清单
   //   - blocks:   AI 返回的排版 block，sourceIndex 指向 editable 数组的索引
@@ -820,7 +906,10 @@
   async function replaceParagraphsInPlace(segments, blocks, options = {}) {
     const styleMap = options.styleMap || null;
     if (!Array.isArray(segments) || segments.length === 0) throw new Error("段落清单为空。");
-    if (!Array.isArray(blocks) || blocks.length === 0) throw new Error("没有可替换的排版内容。");
+    if (!Array.isArray(blocks)) blocks = [];
+    // 纯表格文档（没有正文段落）：允许 blocks 为空，只对表格应用主题单元格样式
+    const hasTableTheme = !!(options.tableStyleMap && Array.isArray(options.tableTags) && options.tableTags.length);
+    if (blocks.length === 0 && !hasTableTheme) throw new Error("没有可替换的排版内容。");
     blocks = preprocessBlocksForTemplate(blocks, options); // 编号变换保留 sourceIndex，映射不受影响
     const doc = await ensureDocument();
     applyTemplatePageSetup(doc, options.page);
@@ -955,7 +1044,17 @@
       }
     }
     fmtLog("replace-done", { replaced, skipped, preserved: segments.length - plan.length });
-    return { replaced, skipped, preserved: segments.length - plan.length };
+    // AI 排版·主题：正文替换完后，按「单元格标签识别」结果给表格单元格套主题样式（表格本身原样保留）
+    let tableTheme = null;
+    if (hasTableTheme) {
+      try {
+        tableTheme = await applyTableThemeStyles(options.tableTags, options.tableStyleMap);
+        fmtLog("replace-table-theme", tableTheme);
+      } catch (tableErr) {
+        fmtLog("replace-table-theme-err", { error: tableErr?.message || String(tableErr) });
+      }
+    }
+    return { replaced, skipped, preserved: segments.length - plan.length, tableTheme };
   }
 
   // 节级自底向上写回。orderedResults 已按 charStart 降序（后节先写，不影响前节 offset，
@@ -1379,6 +1478,206 @@
     return [];
   }
 
+  function paragraphPlainText(p) {
+    let text = "";
+    try { text = String(p?.Range?.Text || ""); } catch (e) {}
+    return text.replace(/[\r\n\v\x07]+$/g, "");
+  }
+
+  async function getParagraphCollection(doc) {
+    const paras = doc?.Paragraphs || doc?.Content?.Paragraphs || null;
+    const count = Number(paras?.Count) || 0;
+    if (!paras || count <= 0) throw new Error("文档中没有可定位的段落。");
+    return { paras, count };
+  }
+
+  // 按 1 起段落序号或包含文字定位段落。供段落替换 / 锚点插入复用。
+  async function resolveParagraphTarget(options = {}) {
+    const doc = await ensureDocument();
+    const { paras, count } = await getParagraphCollection(doc);
+    const rawIndex = (options.paragraphIndex != null && options.paragraphIndex !== "") ? options.paragraphIndex : options.index;
+    if (rawIndex != null && rawIndex !== "") {
+      const index = Number(rawIndex);
+      if (!Number.isFinite(index) || index < 1 || Math.floor(index) !== index) {
+        throw new Error(`paragraphIndex 必须是 ≥1 的整数，收到：${rawIndex}`);
+      }
+      if (index > count) {
+        throw new Error(`段落序号 ${index} 超出范围（当前文档共 ${count} 段）。`);
+      }
+      let text = "";
+      try { text = paragraphPlainText(paras.Item(index)); } catch (e) {
+        throw new Error(`读取第 ${index} 段失败：${e?.message || e}`);
+      }
+      return { paragraphIndex: index, text, mode: "index", count };
+    }
+    const needle = String(options.matchText || "").trim();
+    if (!needle) throw new Error("需要提供 paragraphIndex 或 matchText 来定位段落。");
+    const exact = [];
+    const contains = [];
+    for (let i = 1; i <= count; i += 1) {
+      let text = "";
+      try { text = paragraphPlainText(paras.Item(i)); } catch (e) { continue; }
+      if (text.trim() === needle) exact.push({ index: i, text });
+      else if (text.includes(needle)) contains.push({ index: i, text });
+    }
+    const matches = exact.length ? exact : contains;
+    if (!matches.length) throw new Error(`未找到包含「${needle.slice(0, 40)}」的段落。`);
+    const occurrence = Math.max(1, parseInt(options.occurrence, 10) || 1);
+    if (occurrence > matches.length) {
+      throw new Error(`「${needle.slice(0, 40)}」共匹配 ${matches.length} 个段落，occurrence=${occurrence} 超出范围。`);
+    }
+    const hit = matches[occurrence - 1];
+    return {
+      paragraphIndex: hit.index,
+      text: hit.text,
+      mode: exact.length ? "exact" : "contains",
+      matchCount: matches.length,
+      occurrence,
+      count
+    };
+  }
+
+  async function inspectParagraphKind(doc, paragraphIndex) {
+    try {
+      const structure = await readDocumentStructure();
+      const seg = (structure?.segments || []).find((s) => s.idx === paragraphIndex - 1);
+      if (seg && seg.kind) return seg.kind;
+    } catch (e) {}
+    return "paragraph";
+  }
+
+  function isProtectedParagraphKind(kind) {
+    const P = global.WpsAiPreserveObjects;
+    if (kind === "table") return true;
+    if (P && typeof P.isObjectKind === "function") return P.isObjectKind(kind);
+    return kind === "image" || kind === "shape" || kind === "equation";
+  }
+
+  function protectedKindLabel(kind) {
+    const P = global.WpsAiPreserveObjects;
+    if (P && typeof P.placeholderLabelFor === "function") return P.placeholderLabelFor(kind);
+    return kind === "table" ? "表格" : "对象";
+  }
+
+  // 用结构化 blocks 替换指定段落（保留段落格式；若原段是列表且写入 paragraph 会保留列表格式）。
+  async function replaceParagraph(blocksOrText, options = {}) {
+    const doc = await ensureDocument();
+    const blocks = coerceBlocks(blocksOrText);
+    if (!blocks.length) throw new Error("没有可写入的内容，未执行段落替换。");
+    const target = await resolveParagraphTarget({
+      paragraphIndex: options.paragraphIndex,
+      matchText: options.matchText,
+      occurrence: options.occurrence
+    });
+    const idx = target.paragraphIndex;
+    const kind = await inspectParagraphKind(doc, idx);
+    if (isProtectedParagraphKind(kind)) {
+      throw new Error(`第 ${idx} 段是${protectedKindLabel(kind)}，不能直接替换；请定位文字段落。`);
+    }
+    const { paras } = await getParagraphCollection(doc);
+    let p;
+    try { p = paras.Item(idx); } catch (e) { throw new Error(`读取第 ${idx} 段失败：${e?.message || e}`); }
+    const range = p?.Range;
+    if (!range) throw new Error(`第 ${idx} 段缺少 Range，无法替换。`);
+    let start = 0, end = 0;
+    try { start = Number(range.Start) || 0; } catch (e) {}
+    try { end = Number(range.End) || 0; } catch (e) {}
+    let rawText = "";
+    try { rawText = String(range.Text || ""); } catch (e) {}
+    const originalText = rawText.replace(/[\r\n\v\x07]+$/g, "");
+    const hasText = originalText.trim().length > 0;
+    const listFormat = detectListFormat(range);
+    if (!global.WpsAiMarkdownToWord) throw new Error("写入模块未加载。");
+    const sel = await getSelection();
+    if (!sel) throw new Error("未获取到当前选区。");
+
+    if (hasText) {
+      let targetEnd = end;
+      if (targetEnd > start && /[\r\n\x07]$/.test(rawText)) targetEnd -= 1;
+      if (targetEnd <= start) targetEnd = end;
+      let tr = null;
+      try { if (typeof doc.Range === "function") tr = doc.Range(start, targetEnd); } catch (e) {}
+      if (tr && typeof tr.Select === "function") tr.Select();
+      else if (typeof sel.SetRange === "function") sel.SetRange(start, targetEnd);
+      else throw new Error("当前宿主无法选中目标段落。");
+      global.WpsAiMarkdownToWord.writeBlocks(sel, blocks, { replace: true, listFormat });
+    } else {
+      let tr = null;
+      try { if (typeof doc.Range === "function") tr = doc.Range(start, start); } catch (e) {}
+      if (tr && typeof tr.Select === "function") tr.Select();
+      else if (typeof sel.SetRange === "function") sel.SetRange(start, start);
+      else try { range.Select?.(); } catch (e) {}
+      try { sel.Collapse?.(1); } catch (e) {}
+      global.WpsAiMarkdownToWord.writeBlocks(sel, blocks, { replace: false, listFormat });
+    }
+    return {
+      replaced: blocks.length,
+      paragraphIndex: idx,
+      matchedBy: target.mode,
+      matchCount: target.matchCount,
+      originalText: originalText.slice(0, 120)
+    };
+  }
+
+  // 在指定段落前/后插入一个空段落并把光标放到空段落开头，供 insertText / insert_table 做锚点插入。
+  async function prepareParagraphSlot(options = {}) {
+    const doc = await ensureDocument();
+    const position = options.position === "before" ? "before" : "after";
+    const target = await resolveParagraphTarget({
+      paragraphIndex: options.paragraphIndex,
+      matchText: options.matchText,
+      occurrence: options.occurrence
+    });
+    const idx = target.paragraphIndex;
+    const kind = await inspectParagraphKind(doc, idx);
+    if (isProtectedParagraphKind(kind)) {
+      throw new Error(`第 ${idx} 段是${protectedKindLabel(kind)}，不能作为插入锚点；请改用文字段落。`);
+    }
+    const { paras } = await getParagraphCollection(doc);
+    let p;
+    try { p = paras.Item(idx); } catch (e) { throw new Error(`读取第 ${idx} 段失败：${e?.message || e}`); }
+    const range = p?.Range;
+    if (!range) throw new Error(`第 ${idx} 段缺少 Range，无法定位插入点。`);
+    let inserted = false;
+    try {
+      if (position === "before" && typeof range.InsertParagraphBefore === "function") {
+        range.InsertParagraphBefore();
+        inserted = true;
+      } else if (position === "after" && typeof range.InsertParagraphAfter === "function") {
+        range.InsertParagraphAfter();
+        inserted = true;
+      }
+    } catch (e) {}
+    if (!inserted) {
+      try {
+        if (typeof doc.Range === "function") {
+          const pos = position === "before" ? (Number(range.Start) || 0) : (Number(range.End) || 0);
+          const r = doc.Range(pos, pos);
+          if (position === "before" && typeof r?.InsertParagraphBefore === "function") {
+            r.InsertParagraphBefore(); inserted = true;
+          } else if (position === "after" && typeof r?.InsertParagraphAfter === "function") {
+            r.InsertParagraphAfter(); inserted = true;
+          }
+        }
+      } catch (e) {}
+    }
+    if (!inserted) throw new Error("当前宿主不支持在指定段落前/后插入空段落。");
+    const newIndex = position === "before" ? idx : idx + 1;
+    try {
+      const np = paras.Item(newIndex);
+      if (np?.Range?.Select) np.Range.Select();
+      const sel = await getSelection();
+      if (sel?.Collapse) sel.Collapse(1);
+    } catch (e) {}
+    return {
+      paragraphIndex: idx,
+      insertParagraphIndex: newIndex,
+      position,
+      matchedBy: target.mode,
+      matchCount: target.matchCount
+    };
+  }
+
   async function insertText(blocksOrText, options = {}) {
     const sel = await getSelection();
     if (!sel) throw new Error("未获取到当前光标位置。");
@@ -1636,7 +1935,19 @@
       text = String(sel.Text || range?.Text || "");
     } catch (e) {}
     if (!text.trim()) return null;
-    return { start, end, text };
+    let inTable = /\x07/.test(text);
+    if (!inTable) {
+      try {
+        if (typeof sel.Information === "function" && sel.Information(12) === true) inTable = true;
+      } catch (e) {}
+    }
+    if (!inTable) {
+      try {
+        const range = typeof sel.Range === "function" ? await sel.Range() : sel.Range;
+        if (Number(sel.Tables?.Count || range?.Tables?.Count || 0) > 0) inTable = true;
+      } catch (e) {}
+    }
+    return { start, end, text, inTable };
   }
 
   function getScopeOptions() {
@@ -1789,6 +2100,7 @@
   };
 
   async function readRevisions(max) {
+    const t0 = Date.now();
     const doc = await ensureDocument();
     const revs = doc.Revisions;
     const count = Number(revs && revs.Count) || 0;
@@ -1809,6 +2121,7 @@
       } catch (e) {}
     }
     let trackOn = false; try { trackOn = !!doc.TrackRevisions; } catch (e) {}
+    try { global.WpsAiLog?.dev?.("revise", "读取修订明细", { total: count, read: out.length, ms: Date.now() - t0 }); } catch (e) {}
     return { total: count, trackOn, revisions: out };
   }
 
@@ -1817,27 +2130,61 @@
     try { return Number(d.Revisions && d.Revisions.Count) || 0; } catch (e) { return 0; }
   }
 
-  // 强制 WPS 立即重绘修订标记区域。接受/拒绝修订后 WPS 不主动刷新右侧气泡，需要外力触发。
-  // 各方法在不同宿主/平台支持不一，全部 try 兜底；只要有一个生效即可。
-  async function forceRevisionRepaint(doc) {
-    let app = null;
-    try { app = await getApp(); } catch (e) {}
-    // 1) 关掉再打开「显示标记」——最直接地让修订标注层重画（值本身不变，纯触发重绘）。
+  // 接受/拒绝全部修订期间，关掉会拖慢操作的 UI 更新：
+  //  - ScreenUpdating：开着时每处理一条修订都触发一次重排版 + 重绘，修订多时这是大头；
+  //  - 审阅窗格（wdPaneRevisions=18）：窗格开着时每条修订的接受/拒绝都要同步刷新列表。
+  // 返回的 restore() 必须在 finally 里调，否则中途抛错会把屏幕刷新留在关闭状态。
+  function suspendRevisionUi(app) {
+    let screenUpdating = null;
     try {
-      if (app && app.ActiveWindow && app.ActiveWindow.View) {
-        const v = app.ActiveWindow.View;
-        const cur = v.ShowRevisionsAndComments;
-        v.ShowRevisionsAndComments = false;
-        v.ShowRevisionsAndComments = cur == null ? true : cur;
+      if (app && app.ScreenUpdating != null) { screenUpdating = app.ScreenUpdating; app.ScreenUpdating = false; }
+    } catch (e) { screenUpdating = null; }
+    let revisionsPane = null;
+    try {
+      const panes = app && app.ActiveWindow && app.ActiveWindow.Panes;
+      if (panes && typeof panes.Item === "function") {
+        revisionsPane = panes.Item(18); // wdPaneRevisions
+        if (revisionsPane && revisionsPane.Visible) revisionsPane.Visible = false;
+        else revisionsPane = null;
       }
-    } catch (e) {}
-    // 2) 通用屏幕刷新（不做 Repaginate——整文重新分页很慢，反而拖长「应用中」）。
-    try { if (app && typeof app.ScreenRefresh === "function") app.ScreenRefresh(); } catch (e) {}
-    // 3) 兜底：切一下 ScreenUpdating 逼一次重绘。
-    try { if (app) { app.ScreenUpdating = false; app.ScreenUpdating = true; } } catch (e) {}
+    } catch (e) { revisionsPane = null; }
+    return {
+      restore(opts = {}) {
+        // 修订已清空时不再重开空的审阅窗格，省掉一次无意义的侧栏重画
+        if (!opts.keepPaneClosed) {
+          try { if (revisionsPane) revisionsPane.Visible = true; } catch (e) {}
+        }
+        try { if (app && screenUpdating != null) app.ScreenUpdating = screenUpdating; } catch (e) {}
+      }
+    };
   }
 
-  async function manageRevisions(action) {
+  // 接受/拒绝修订后 WPS 常「懒重绘」：模型已经清掉了，右侧气泡要等下次滚动才消失。
+  // 这里只做一次轻量刷新——关掉再打开「显示标记」让标注层重画。支持 defer 延迟一拍执行，
+  // 避免同步阻塞 AcceptAll 返回（大文档上同步切换会强制两次 30 页重排）。
+  function nudgeRevisionView(app, opts = {}) {
+    const run = () => {
+      try {
+        const v = app && app.ActiveWindow && app.ActiveWindow.View;
+        if (!v) return;
+        const cur = v.ShowRevisionsAndComments;
+        if (cur === false) return; // 本来就没显示标记，不必白刷一遍
+        v.ShowRevisionsAndComments = false;
+        v.ShowRevisionsAndComments = cur == null ? true : cur;
+      } catch (e) {}
+    };
+    if (opts.defer) {
+      setTimeout(run, 0);
+      return;
+    }
+    run();
+  }
+
+  async function manageRevisions(action, opts = {}) {
+    if (action === "list") {
+      const data = await readRevisions(opts?.max);
+      return { action: "list", ...data };
+    }
     const doc = await ensureDocument();
     if (action === "enable_track") { try { doc.TrackRevisions = true; } catch (e) {} }
     else if (action === "disable_track") { try { doc.TrackRevisions = false; } catch (e) {} }
@@ -1850,20 +2197,33 @@
       } catch (e) {}
       const countOf = () => { try { return Number(doc.Revisions && doc.Revisions.Count) || 0; } catch (e) { return 0; } };
       const before = countOf();
-      // 不同 WPS 版本方法位置不一：优先 Document.AcceptAllRevisions()，回退 Revisions.AcceptAll()
-      if (action === "accept_all") {
-        try { doc.AcceptAllRevisions(); } catch (e) { try { doc.Revisions.AcceptAll(); } catch (e2) {} }
-      } else {
-        try { doc.RejectAllRevisions(); } catch (e) { try { doc.Revisions.RejectAll(); } catch (e2) {} }
+      // 大文档上 AcceptAll/RejectAll 慢，主要慢在「边改边画」：屏幕刷新开着时，WPS 每处理一条修订
+      // 都重排版、重画一次气泡。操作期间把屏幕刷新和修订窗格都冻住，改完再一次性恢复。
+      let app = null;
+      try { app = await getApp(); } catch (e) {}
+      const suspend = suspendRevisionUi(app);
+      const t0 = Date.now();
+      let after = before;
+      let restored = false;
+      try {
+        // 不同 WPS 版本方法位置不一：优先 Document.AcceptAllRevisions()，回退 Revisions.AcceptAll()
+        if (action === "accept_all") {
+          try { doc.AcceptAllRevisions(); } catch (e) { try { doc.Revisions.AcceptAll(); } catch (e2) {} }
+        } else {
+          try { doc.RejectAllRevisions(); } catch (e) { try { doc.Revisions.RejectAll(); } catch (e2) {} }
+        }
+        after = countOf();
+        suspend.restore({ keepPaneClosed: after === 0 });
+        restored = true;
+      } finally {
+        if (!restored) suspend.restore();
       }
-      const after = countOf();
       if (before > 0 && after >= before) {
         throw new Error(`未能${action === "accept_all" ? "接受" : "回撤"}修订（仍有 ${after} 条）——文档可能仍被保护，或该 WPS 版本方法不同`);
       }
-      // 接受/拒绝后 AcceptAllRevisions 已把修订从模型里清掉，但 WPS 常「懒重绘」——右侧修订标记/气泡
-      // 要等下次滚动/交互才消失（用户实测 5-15s）。这里强制刷一次屏幕逼它立即重绘。COM 在不同 WPS
-      // 版本 / mac 上支持不一，逐个 try 兜底。
-      await forceRevisionRepaint(doc);
+      // 延迟一拍补一次轻量重绘，避免阻塞工具返回与按钮状态恢复。
+      if (after < before) nudgeRevisionView(app, { defer: true });
+      try { global.WpsAiLog?.dev?.("revise", "接受/回撤全部修订", { action, before, after, ms: Date.now() - t0 }); } catch (e) {}
       return { action, before, after, applied: true };
     } else {
       throw new Error(`未知修订操作：${action}`);
@@ -1910,18 +2270,256 @@
     return { scope: opts.scope || "selection", applied: true };
   }
 
+  function hexColorToBgr(hex) {
+    const s = String(hex || "").trim();
+    const fromTheme = global.WpsAiTableThemes?.colorToBgr?.(s);
+    if (Number.isFinite(fromTheme)) return fromTheme;
+    const m = s.match(/^#([0-9a-f]{6})$/i);
+    if (!m) return null;
+    const v = parseInt(m[1], 16);
+    const r = (v >> 16) & 255;
+    const g = (v >> 8) & 255;
+    const b = v & 255;
+    return r + (g << 8) + (b << 16);
+  }
+
+  // 批量格式化/改写多个段落（一次 COM 往返搞定 30+ 标题编号/字体/对齐/缩进/段距，
+  // 避免逐段交替 wps_select_paragraph + wps_format_paragraph 耗光轮数）。
+  async function batchFormatParagraphs(opts = {}) {
+    const rawItems = Array.isArray(opts.items) ? opts.items : [];
+    if (!rawItems.length) throw new Error("items 不能为空，至少传入 1 个段落配置。");
+    if (rawItems.length > 200) throw new Error("单次最多处理 200 个段落，请分批调用。");
+    const defaults = (opts.defaults && typeof opts.defaults === "object") ? opts.defaults : {};
+    const dryRun = !!opts.dryRun;
+    const d = await ensureDocument();
+    const totalParas = Number(d?.Paragraphs?.Count) || 0;
+    const WD_LS = { single: 0, oneAndHalf: 1, double: 2, atLeast: 3, exactly: 4, multiple: 5 };
+    const errors = [];
+    const planned = [];
+    let updated = 0;
+
+    for (let i = 0; i < rawItems.length; i += 1) {
+      const raw = rawItems[i];
+      if (!raw || typeof raw !== "object") {
+        errors.push({ i, error: "item 必须是对象" });
+        continue;
+      }
+      const idx = Number(raw.index);
+      if (!Number.isInteger(idx) || idx < 1 || (totalParas > 0 && idx > totalParas)) {
+        errors.push({ i, index: raw.index, error: `段落索引越界: ${raw.index}（共 ${totalParas} 段）` });
+        continue;
+      }
+      const spec = Object.assign({}, defaults, raw);
+      const actions = [];
+      if (spec.text != null) actions.push("text");
+      if (spec.style) actions.push(`style:${spec.style}`);
+      if (spec.fontName) actions.push("fontName");
+      if (numOr(spec.fontSize) != null) actions.push("fontSize");
+      if (typeof spec.bold === "boolean") actions.push("bold");
+      if (typeof spec.italic === "boolean") actions.push("italic");
+      if (spec.color) actions.push("color");
+      const alignKey = spec.alignment || spec.align;
+      if (alignKey && WD_ALIGN[alignKey] != null) actions.push(`align:${alignKey}`);
+      if (numOr(spec.leftIndent) != null) actions.push("leftIndent");
+      if (numOr(spec.rightIndent) != null) actions.push("rightIndent");
+      if (numOr(spec.firstLineIndent) != null) actions.push("firstLineIndent");
+      if (numOr(spec.spaceBefore) != null) actions.push("spaceBefore");
+      if (numOr(spec.spaceAfter) != null) actions.push("spaceAfter");
+      if (spec.lineSpacingRule && WD_LS[spec.lineSpacingRule] != null) actions.push(`lineSpacingRule:${spec.lineSpacingRule}`);
+      if (numOr(spec.lineSpacing) != null) actions.push("lineSpacing");
+      if (numOr(spec.outlineLevel) != null) actions.push(`outlineLevel:${spec.outlineLevel}`);
+
+      if (dryRun) {
+        planned.push({ index: idx, actions });
+        updated += 1;
+        continue;
+      }
+
+      try {
+        const para = d.Paragraphs.Item(idx);
+        const range = typeof para?.Range === "function" ? para.Range() : para?.Range;
+        if (!range) throw new Error(`无法读取第 ${idx} 段 Range`);
+        if (spec.text != null) {
+          const end = Number(range.End);
+          const start = Number(range.Start);
+          if (Number.isFinite(start) && Number.isFinite(end) && end > start && typeof d.Range === "function") {
+            const bodyRange = d.Range(start, end - 1);
+            bodyRange.Text = String(spec.text);
+          } else {
+            range.Text = String(spec.text);
+          }
+        }
+        // 取最新 Range（替换文字后旧 Range 可能变化）
+        const targetPara = spec.text != null ? d.Paragraphs.Item(idx) : para;
+        const targetRange = typeof targetPara?.Range === "function" ? targetPara.Range() : targetPara?.Range;
+        if (spec.style && targetPara) {
+          try { targetPara.Style = spec.style; } catch (e) {
+            try { targetRange.Style = spec.style; } catch (_) {}
+          }
+        }
+        const font = targetRange?.Font;
+        if (font) {
+          if (spec.fontName) {
+            try { font.Name = spec.fontName; } catch (e) {}
+            try { font.NameFarEast = spec.fontName; } catch (e) {}
+          }
+          if (numOr(spec.fontSize) != null) { try { font.Size = Number(spec.fontSize); } catch (e) {} }
+          if (typeof spec.bold === "boolean") { try { font.Bold = spec.bold ? -1 : 0; } catch (e) {} }
+          if (typeof spec.italic === "boolean") { try { font.Italic = spec.italic ? -1 : 0; } catch (e) {} }
+          if (spec.color) {
+            const bgr = hexColorToBgr(spec.color);
+            if (bgr != null) { try { font.Color = bgr; } catch (e) {} }
+          }
+        }
+        const pf = targetRange?.ParagraphFormat || targetPara?.Format;
+        if (pf) {
+          if (alignKey && WD_ALIGN[alignKey] != null) { try { pf.Alignment = WD_ALIGN[alignKey]; } catch (e) {} }
+          if (numOr(spec.leftIndent) != null) { try { pf.LeftIndent = Number(spec.leftIndent); } catch (e) {} }
+          if (numOr(spec.rightIndent) != null) { try { pf.RightIndent = Number(spec.rightIndent); } catch (e) {} }
+          if (numOr(spec.firstLineIndent) != null) { try { pf.FirstLineIndent = Number(spec.firstLineIndent); } catch (e) {} }
+          if (numOr(spec.spaceBefore) != null) { try { pf.SpaceBefore = Number(spec.spaceBefore); } catch (e) {} }
+          if (numOr(spec.spaceAfter) != null) { try { pf.SpaceAfter = Number(spec.spaceAfter); } catch (e) {} }
+          if (spec.lineSpacingRule && WD_LS[spec.lineSpacingRule] != null) {
+            try { pf.LineSpacingRule = WD_LS[spec.lineSpacingRule]; } catch (e) {}
+          }
+          if (numOr(spec.lineSpacing) != null) { try { pf.LineSpacing = Number(spec.lineSpacing); } catch (e) {} }
+          if (numOr(spec.outlineLevel) != null) {
+            const ol = Math.max(1, Math.min(10, Math.round(Number(spec.outlineLevel))));
+            try { pf.OutlineLevel = ol; } catch (e) {}
+          }
+        }
+        updated += 1;
+      } catch (e) {
+        errors.push({ i, index: idx, error: String(e?.message || e || "设置失败") });
+      }
+    }
+
+    return {
+      total: rawItems.length,
+      updated,
+      failed: errors.length,
+      dryRun,
+      ...(dryRun ? { planned } : {}),
+      ...(errors.length ? { errors } : {}),
+      summary: dryRun
+        ? `dryRun: 计划处理 ${updated}/${rawItems.length} 个段落（失败 ${errors.length}）`
+        : `已批量处理 ${updated}/${rawItems.length} 个段落（失败 ${errors.length}）`
+    };
+  }
+
+  function restoreMainDocumentView(app) {
+    try {
+      const view = app?.ActiveWindow?.ActivePane?.View || app?.ActiveWindow?.View;
+      if (view && Number(view.SeekView) !== 0) view.SeekView = 0; // wdSeekMainDocument=0
+    } catch (e) {}
+  }
+
+  function mainBodySelectionRange(d, sel) {
+    let range = null;
+    try { range = typeof sel?.Range === "function" ? sel.Range() : sel?.Range; } catch (e) {}
+    let storyType = null;
+    try { storyType = range?.StoryType ?? sel?.StoryType; } catch (e) {}
+    if (range && (storyType == null || Number(storyType) === 1)) return { range, relocated: false };
+    try {
+      const end = Math.max(0, (Number(d?.Content?.End) || 1) - 1);
+      if (typeof d?.Range === "function") return { range: d.Range(end, end), relocated: true };
+    } catch (e) {}
+    return { range: range || d?.Content, relocated: true };
+  }
+
   async function setHeaderFooter(opts = {}) {
     const d = await ensureDocument();
+    const app = await getApp().catch(() => null);
     const section = d.Sections.Item(1);
-    const hf = opts.target === "footer" ? section.Footers.Item(1) : section.Headers.Item(1); // wdHeaderFooterPrimary=1
-    const range = hf.Range;
-    if (opts.text != null) { try { range.Text = String(opts.text); } catch (e) {} }
-    if (opts.alignment && WD_ALIGN[opts.alignment] != null) { try { range.ParagraphFormat.Alignment = WD_ALIGN[opts.alignment]; } catch (e) {} }
-    if (opts.pageNumber) {
-      const PNA = { left: 0, center: 1, right: 2 };
-      try { hf.PageNumbers.Add(PNA[opts.alignment] == null ? 2 : PNA[opts.alignment]); } catch (e) {}
+    const applyOne = (target, rawText, alignment, pageNumber) => {
+      const hf = target === "footer" ? section.Footers.Item(1) : section.Headers.Item(1); // wdHeaderFooterPrimary=1
+      const readHfText = () => {
+        try { return String(hf.Range?.Text || "").replace(/[\r\n\x07]+$/g, "").trim(); } catch (e) { return ""; }
+      };
+      try {
+        if (rawText != null) {
+          const want = String(rawText);
+          const needle = want.trim();
+          try { hf.Range.Text = want; } catch (e) {}
+          if (needle && !readHfText().includes(needle)) {
+            try {
+              const r = hf.Range;
+              try { r.Delete?.(); } catch (e) {}
+              if (typeof r.InsertAfter === "function") r.InsertAfter(want);
+              else if (typeof r.InsertBefore === "function") r.InsertBefore(want);
+            } catch (e) {}
+          }
+          if (needle && !readHfText().includes(needle)) {
+            const view = app?.ActiveWindow?.ActivePane?.View || app?.ActiveWindow?.View;
+            if (view) {
+              try {
+                view.SeekView = target === "footer" ? 10 : 9; // wdSeekCurrentPageFooter=10 / Header=9
+                const sel = app?.Selection;
+                if (sel) {
+                  try { sel.WholeStory?.(); } catch (e) {}
+                  if (typeof sel.TypeText === "function") sel.TypeText(want);
+                  else if (sel.Range) sel.Range.Text = want;
+                }
+              } catch (e) {} finally {
+                restoreMainDocumentView(app);
+              }
+            }
+          }
+          const actual = readHfText();
+          if (needle && !actual.includes(needle)) {
+            throw new Error(`设置${target === "footer" ? "页脚" : "页眉"}后未能确认文本写入文档（当前内容："${actual}"）。`);
+          }
+        }
+        if (alignment && WD_ALIGN[alignment] != null) {
+          try { hf.Range.ParagraphFormat.Alignment = WD_ALIGN[alignment]; } catch (e) {}
+        }
+        if (pageNumber) {
+          const PNA = { left: 0, center: 1, right: 2 };
+          let added = false;
+          try {
+            if (hf.PageNumbers?.Add) {
+              hf.PageNumbers.Add(PNA[alignment] == null ? 2 : PNA[alignment]);
+              added = true;
+            }
+          } catch (e) {}
+          if (!added && hf.Range?.Fields?.Add) {
+            try {
+              const r = hf.Range;
+              try { r.Collapse?.(0); } catch (e) {}
+              r.Fields.Add(r, 33 /* wdFieldPage */, "", true);
+              added = true;
+            } catch (e) {}
+          }
+          if (!added) throw new Error(`设置${target === "footer" ? "页脚" : "页眉"}页码失败。`);
+        }
+      } finally {
+        restoreMainDocumentView(app);
+      }
+      return { target, text: readHfText(), applied: true };
+    };
+
+    // 兼容快捷参数 { header: "...", footer: "..." }，避免未传 text 时静默返回假成功
+    const hasHeaderAlias = opts.header !== undefined;
+    const hasFooterAlias = opts.footer !== undefined;
+    if (hasHeaderAlias || hasFooterAlias) {
+      const results = {};
+      if (hasHeaderAlias) results.header = applyOne("header", opts.header, opts.alignment, false);
+      if (hasFooterAlias) results.footer = applyOne("footer", opts.footer, opts.alignment, opts.pageNumber);
+      const out = { applied: true };
+      if (results.header) out.header = results.header.text;
+      if (results.footer) out.footer = results.footer.text;
+      if (results.header && !results.footer) { out.target = "header"; out.text = results.header.text; }
+      else if (results.footer && !results.header) { out.target = "footer"; out.text = results.footer.text; }
+      else { out.target = "both"; out.text = results.header.text; }
+      return out;
     }
-    return { target: opts.target || "header", applied: true };
+
+    const target = opts.target === "footer" ? "footer" : "header";
+    const rawText = opts.text !== undefined ? opts.text : opts.content;
+    if (rawText === undefined && !opts.alignment && !opts.pageNumber) {
+      throw new Error("设置页眉/页脚缺少内容参数：请提供 text（配合 target=header/footer），或直接提供 header / footer。");
+    }
+    return applyOne(target, rawText, opts.alignment, opts.pageNumber);
   }
 
   async function pageSetup(opts = {}) {
@@ -1940,12 +2538,48 @@
 
   async function insertFootnote(opts = {}) {
     const d = await ensureDocument();
+    const app = await getApp().catch(() => null);
+    restoreMainDocumentView(app);
     const sel = await getSelection();
     if (!sel) throw new Error("未获取到选区。");
+    const isEndnote = opts.kind === "endnote";
+    const kind = isEndnote ? "endnote" : "footnote";
+    const label = isEndnote ? "尾注" : "脚注";
+    const col = isEndnote ? d.Endnotes : d.Footnotes;
+    if (!col || typeof col.Add !== "function") throw new Error(`当前宿主不支持插入${label}。`);
     const text = String(opts.text || "");
-    if (opts.kind === "endnote") { d.Endnotes.Add(sel.Range, "", text); }
-    else { d.Footnotes.Add(sel.Range, "", text); }
-    return { kind: opts.kind || "footnote", applied: true };
+    const needle = text.trim();
+    const { range: targetRange } = mainBodySelectionRange(d, sel);
+    const beforeCount = Number(col.Count) || 0;
+    let note = null;
+    try {
+      // Reference 传 undefined（而非空串），避免 WPS 将空串当自定义符号或吞掉 Text 参数
+      note = col.Add(targetRange, undefined, text);
+    } catch (e) {
+      note = col.Add(targetRange);
+    }
+    const afterCount = Number(col.Count) || 0;
+    if (!note && afterCount > beforeCount && typeof col.Item === "function") {
+      try { note = col.Item(afterCount); } catch (e) {}
+    }
+    const readNoteText = () => {
+      try { return String(note?.Range?.Text || "").replace(/[\r\n\x07]+$/g, "").trim(); } catch (e) { return ""; }
+    };
+    if (note && needle && !readNoteText().includes(needle)) {
+      try { note.Range.Text = text; } catch (e) {
+        try { note.Range.InsertAfter?.(text); } catch (e2) {}
+      }
+    }
+    const actual = readNoteText();
+    restoreMainDocumentView(app);
+    try { targetRange?.Select?.(); } catch (e) {}
+    if ((!note && afterCount <= beforeCount) || (col.Count != null && Number.isFinite(Number(col.Count)) && afterCount <= beforeCount)) {
+      throw new Error(`插入${label}失败：文档中未新增${label}。`);
+    }
+    if (needle && !actual.includes(needle)) {
+      throw new Error(`插入${label}后未能确认注释文本写入文档（当前内容："${actual}"）。`);
+    }
+    return { kind, count: afterCount || undefined, text: actual, applied: true };
   }
 
   async function updateTocFields(opts = {}) {
@@ -2004,25 +2638,41 @@
 
   // ---- 样式清单 / 文本框 / 合并文档（第三梯队）----
   const WD_STYLE_TYPE = { 1: "段落", 2: "字符", 3: "表格", 4: "列表" };
-  async function listStyles(max) {
+  async function listStyles(max, opts = {}) {
+    const startedAt = Date.now();
+    const maxOpt = (max && typeof max === "object") ? max : opts;
+    const rawMax = (max && typeof max === "object") ? max.max : max;
+    const budgetMs = Math.max(100, Number(maxOpt?.maxDurationMs) || 10000);
     const d = await ensureDocument();
     const styles = d.Styles;
     const count = Number(styles && styles.Count) || 0;
-    const lim = Number(max) > 0 ? Number(max) : 120;
+    const lim = Number(rawMax) > 0 ? Math.min(Math.floor(Number(rawMax)), 200) : 60;
     const sg = (o, p) => { try { return o ? o[p] : undefined; } catch (e) { return undefined; } };
     const out = [];
+    let timedOut = false;
+    let lastYieldAt = startedAt;
     for (let i = 1; i <= count && out.length < lim; i += 1) {
+      if (out.length > 0 && Date.now() - startedAt >= budgetMs) {
+        timedOut = true;
+        break;
+      }
+      if (i % 20 === 0 && Date.now() - lastYieldAt >= 50) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        lastYieldAt = Date.now();
+      }
       try {
         const s = styles.Item(i);
+        const localName = sg(s, "NameLocal");
+        const name = String(localName || sg(s, "Name") || "");
         out.push({
-          name: String(sg(s, "NameLocal") || sg(s, "Name") || ""),
+          name,
           type: WD_STYLE_TYPE[Number(sg(s, "Type"))] || "",
           builtIn: !!sg(s, "BuiltIn"),
           inUse: !!sg(s, "InUse")
         });
       } catch (e) {}
     }
-    return { total: count, styles: out };
+    return { total: count, count: out.length, truncated: timedOut || out.length < count, styles: out };
   }
 
   async function insertTextbox(opts = {}) {
@@ -2059,17 +2709,29 @@
 
   async function acceptRejectRevision(opts = {}) {
     const d = await ensureDocument();
-    const revs = d.Revisions;
+    const revs = d.Revisions || d.Content?.Revisions;
     const count = Number(revs && revs.Count) || 0;
-    const idx = Number(opts.index);
-    if (!(idx >= 1 && idx <= count)) throw new Error(`修订序号超范围(1..${count})`);
+    const rawIdx = opts.index != null ? opts.index : opts.revisionIndex;
+    const idx = Number(rawIdx);
+    if (count === 0) throw new Error("当前文档没有待处理的修订（共 0 条）。");
+    if (!Number.isInteger(idx)) throw new Error(`缺少有效的修订序号 index（需为 1..${count} 的整数）。`);
+    if (idx < 1 || idx > count) throw new Error(`修订序号 ${idx} 超出范围（当前文档共 ${count} 条修订，有效范围 1..${count}）。`);
+    try {
+      const token = (global.WpsAiLock && global.WpsAiLock.LOCK_TOKEN) || "lingxi-ai-doc-lock-v1";
+      if (d.ProtectionType != null && d.ProtectionType !== -1) { try { d.Unprotect(token); } catch (e) {} }
+    } catch (e) {}
     const rv = revs.Item(idx);
+    if (!rv) throw new Error(`无法读取第 ${idx} 条修订。`);
     if (opts.action === "reject") rv.Reject(); else rv.Accept();
-    return { index: idx, action: opts.action || "accept", applied: true };
+    const app = await getApp().catch(() => null);
+    nudgeRevisionView(app);
+    const remaining = Number(revs && revs.Count) || 0;
+    return { index: idx, action: opts.action || "accept", remaining, applied: true };
   }
 
   async function addWatermark(opts = {}) {
     const d = await ensureDocument();
+    const app = await getApp().catch(() => null);
     const text = String(opts.text || "");
     if (!text) throw new Error("需要 text");
     const header = d.Sections.Item(1).Headers.Item(1); // wdHeaderFooterPrimary=1
@@ -2081,6 +2743,7 @@
     try { shape.Rotation = opts.diagonal === false ? 0 : 315; } catch (e) {}
     try { shape.Left = -999999; } catch (e) {}                  // wdShapeCenter
     try { shape.Top = -999999; } catch (e) {}
+    restoreMainDocumentView(app);
     return { text, applied: true };
   }
 
@@ -2363,6 +3026,7 @@
     manageRevisions,             // 接受/拒绝全部修订 + 开关修订
     exportToPdf,                 // 导出为 PDF
     formatParagraph,             // 段落格式（对齐/缩进/行距/段前段后）
+    batchFormatParagraphs,       // 批量段落改写与排版（1 次工具调用搞定多段标题/编号/缩进）
     setHeaderFooter,             // 页眉页脚 + 页码
     pageSetup,                   // 页面设置（纸张/边距/横竖/分栏）
     insertFootnote,              // 脚注/尾注
@@ -2395,11 +3059,15 @@
     readDocumentContext,
     readByScope,
     insertText,
+    resolveParagraphTarget,      // 按序号/文字定位段落
+    replaceParagraph,            // 替换指定段落（保留格式/列表）
+    prepareParagraphSlot,        // 在指定段落前/后插入空段落并定位光标
     replaceSelectionText,
     replaceRangeText,
     replaceDocumentBlocks,
     replaceDocumentBlocksHtml,
     replaceParagraphsInPlace,    // 表格 / 图片保留用：分段范围替换，跳过非段落
+    applyTableThemeStyles,       // AI 排版·主题：按单元格标签给表格套主题样式（字体/字号/颜色/对齐/行距）
     replaceTextPreservingObjects, // 嵌入对象保留：对象间文本区逐区替换，对象 Range 不触碰
     replaceSectionsInPlace,      // 长文改写用：节级自底向上写回
     addBookmarkAtRange,          // 结构重排写回（Task 8）：按 [start,end) 打命名书签

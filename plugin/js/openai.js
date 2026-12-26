@@ -48,7 +48,7 @@
     return provider.streamChat({ model: model || provider.defaultModel, messages, temperature, onToken, onActivity, signal });
   }
 
-  async function runWithTools({ model, messages, tools, onEvent, approveTool, maxIterations, signal, thinkingLevel, config }) {
+  async function runWithTools({ model, messages, tools, onEvent, approveTool, maxIterations, signal, thinkingLevel, config, takeSteering }) {
     // config：本轮发送时锁定的 provider 配置，中途切模型不影响在跑的这轮（见 getProvider）
     const { provider } = getProvider(config);
     await provider.ensureReady?.();
@@ -88,12 +88,38 @@
         onEvent: emitStandardEvent,
         approveTool,
         maxIterations,
+        takeSteering,
         signal,
         thinkingLevel
       });
     } finally {
       try { global.WpsAiToolImages?.clearTurnModel?.(); } catch (e) { /* ignore */ }
     }
+  }
+
+  function getActiveModel() {
+    try {
+      const registry = global.WpsAiProviderRegistry;
+      const settings = registry.loadSettings?.() || {};
+      const parsed = registry.parseActiveChatModel?.(settings.activeChatModel);
+      if (parsed?.modelId) return parsed.modelId;
+    } catch (e) {}
+    return getDefaultModel();
+  }
+
+  // 子智能体走这里，不直接摸供应商对象。当前供应商没有 completeOnce 时退回普通 chat。
+  async function completeOnce({ model, messages, signal, maxTokens, config } = {}) {
+    const { provider } = getProvider(config);
+    await provider.ensureReady?.();
+    const resolved = model || getActiveModel();
+    if (typeof provider.completeOnce === "function") {
+      return provider.completeOnce({ model: resolved, messages, signal, maxTokens });
+    }
+    if (typeof provider.chat === "function") {
+      const text = await provider.chat({ model: resolved, messages });
+      return String(text || "").trim();
+    }
+    throw new Error("当前模型不支持子智能体。");
   }
 
   function getActiveProviderInfo() {
@@ -118,6 +144,8 @@
     chatCompletion,
     streamChatCompletion,
     runWithTools,
+    getActiveModel,
+    completeOnce,
     getActiveProviderInfo
   };
 })(window);

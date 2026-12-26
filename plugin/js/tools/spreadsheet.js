@@ -186,18 +186,45 @@
     return global.WpsAiHostSpreadsheet?._internal;
   }
 
-  async function getSheetByName(name) {
+  // 统一活动工作簿获取入口：所有 et_* 工具（含 et_list_sheets / et_read_range /
+  // et_get_sheet_info）都走这里，保证在 macOS/多候选 Application 下判定路径一致。
+  async function getActiveWorkbookOrThrow() {
     const internal = getHost();
+    if (!internal || typeof internal.getActiveWorkbook !== "function") {
+      throw new Error("未检测到活动工作簿。");
+    }
     const wb = await internal.getActiveWorkbook();
     if (!wb) throw new Error("未检测到活动工作簿。");
+    return wb;
+  }
+
+  async function getSheetByName(name) {
+    const wb = await getActiveWorkbookOrThrow();
     if (!name) {
-      return wb.ActiveSheet || wb.Sheets?.Item?.(1);
+      let active = null;
+      try { active = wb.ActiveSheet; } catch (e) { active = null; }
+      if (active) return active;
+      try {
+        const sheets = wb.Sheets || wb.Worksheets;
+        const first = sheets?.Item?.(1);
+        if (first) return first;
+      } catch (e) {}
+      throw new Error("未检测到活动工作表。");
     }
     try {
-      return wb.Sheets.Item(name);
+      const sheets = wb.Sheets || wb.Worksheets;
+      return sheets.Item(name);
     } catch (error) {
       throw new Error(`未找到工作表：${name}`);
     }
+  }
+
+  function rangeAddress(range) {
+    try {
+      const address = typeof range?.Address === "function" ? range.Address(true, true) : range?.Address;
+      if (typeof address === "string" && address) return address;
+    } catch (e) { /* WPS 部分版本不支持带参数的 Address */ }
+    try { return String(range.Address() || ""); } catch (e) { return ""; }
   }
 
   function rangeOf(sheet, address) {
@@ -377,15 +404,15 @@
     description: "列出当前 WPS 表格 工作簿的所有工作表名称。",
     parameters: { type: "object", properties: {} },
     handler: async () => {
-      const internal = getHost();
-      const wb = await internal.getActiveWorkbook();
-      if (!wb) throw new Error("未检测到活动工作簿。");
-      const count = wb.Sheets?.Count || 0;
+      const wb = await getActiveWorkbookOrThrow();
+      const sheets = wb.Sheets || wb.Worksheets;
+      const count = sheets?.Count || 0;
       const names = [];
       for (let i = 1; i <= count; i += 1) {
-        names.push(wb.Sheets.Item(i).Name);
+        names.push(sheets.Item(i).Name);
       }
-      const active = wb.ActiveSheet?.Name || null;
+      let active = null;
+      try { active = wb.ActiveSheet?.Name || null; } catch (e) { active = null; }
       return { sheets: names, active };
     }
   });
@@ -406,13 +433,13 @@
       const used = target.UsedRange;
       const info = {
         name: target.Name,
-        usedRange: used?.Address || null,
+        usedRange: rangeAddress(used) || null,
         rowCount: used?.Rows?.Count || 0,
         columnCount: used?.Columns?.Count || 0
       };
       try {
         const sel = (await internal.getApp()).Selection;
-        info.selection = sel?.Address || null;
+        info.selection = rangeAddress(sel) || null;
       } catch (e) { info.selection = null; }
       return info;
     }
@@ -439,7 +466,7 @@
       const cols = all.reduce((m, row) => Math.max(m, Array.isArray(row) ? row.length : 0), 0);
       const win = global.WpsAiReadUtils.applyListWindow(all, { offset: offset || 0, limit: maxRows || 0 });
       let address = "";
-      try { address = r.Address; } catch (e) {}
+      try { address = rangeAddress(r); } catch (e) {}
       return {
         sheet: target.Name,
         range: address,
@@ -494,14 +521,18 @@
         throw new Error(global.WpsAiI18n.t("写入区域过大（{n} 个单元格），请缩小范围分批写入", { n: cellCount }));
       }
 
+      if (!cols) throw new Error("写入区域不能为空");
       const endCell = target.Cells.Item(startRow + rows - 1, startCol + cols - 1);
+      const first = rangeAddress(startCell), last = rangeAddress(endCell);
+      if (!first || !last) throw new Error("无法解析写入区域地址");
+      const writtenRange = first + ":" + last;
 
       // 快路径：规整矩形一次性批量写。字符串以 '=' 开头者 Excel 的 Formula
       // 会当公式，其余当字面量——所以整块用 .Formula = 2D 数组即可覆盖两种情况。
       // 若 WPS 的 JS-COM 桥不接受 JS 二维数组赋值或抛错，落到下方逐格路径（保证正确性 + 不冻）。
       if (isRectangular(values)) {
         try {
-          const rangeAddr = `${startCell.Address}:${endCell.Address}`;
+          const rangeAddr = writtenRange;
           target.Range(rangeAddr).Formula = values;
           return {
             sheet: target.Name,
@@ -528,7 +559,7 @@
       }
       return {
         sheet: target.Name,
-        writtenRange: `${startCell.Address}:${endCell.Address}`,
+        writtenRange,
         rows,
         cols
       };
@@ -553,7 +584,7 @@
       const r = target.Range(range);
       const f = formula.startsWith("=") ? formula : `=${formula}`;
       r.Formula = f;
-      return { sheet: target.Name, range: r.Address, formula: f };
+      return { sheet: target.Name, range: rangeAddress(r), formula: f };
     }
   });
 
@@ -568,12 +599,11 @@
       }
     },
     handler: async ({ name } = {}) => {
-      const internal = getHost();
-      const wb = await internal.getActiveWorkbook();
-      if (!wb) throw new Error("未检测到活动工作簿。");
-      const lastIndex = wb.Sheets.Count;
-      const last = wb.Sheets.Item(lastIndex);
-      const sheet = wb.Sheets.Add(null, last);
+      const wb = await getActiveWorkbookOrThrow();
+      const sheets = wb.Sheets || wb.Worksheets;
+      const lastIndex = sheets.Count;
+      const last = sheets.Item(lastIndex);
+      const sheet = sheets.Add(null, last);
       if (name) {
         try { sheet.Name = name; } catch (error) {
           throw new Error(`重命名失败：${error.message || error}`);
@@ -611,7 +641,7 @@
         // xlHAlignLeft=-4131, xlHAlignCenter=-4108, xlHAlignRight=-4152
         r.HorizontalAlignment = { left: -4131, center: -4108, right: -4152 }[align];
       }
-      return { sheet: target.Name, range: r.Address };
+      return { sheet: target.Name, range: rangeAddress(r) };
     }
   });
 
@@ -717,7 +747,7 @@
       })();
 
       positions.forEach(apply);
-      return { sheet: target.Name, range: r.Address, position, style, weight };
+      return { sheet: target.Name, range: rangeAddress(r), position, style, weight };
     }
   });
 
@@ -740,7 +770,7 @@
       ].forEach((idx) => {
         r.Borders.Item(idx).LineStyle = LINE_STYLE.none;
       });
-      return { sheet: target.Name, range: r.Address };
+      return { sheet: target.Name, range: rangeAddress(r) };
     }
   });
 
@@ -763,7 +793,7 @@
       const target = await getSheetByName(sheet);
       const r = rangeOf(target, range);
       r.Merge(!!across);
-      return { sheet: target.Name, range: r.Address, across };
+      return { sheet: target.Name, range: rangeAddress(r), across };
     }
   });
 
@@ -780,7 +810,7 @@
       const target = await getSheetByName(sheet);
       const r = rangeOf(target, range);
       r.UnMerge();
-      return { sheet: target.Name, range: r.Address };
+      return { sheet: target.Name, range: rangeAddress(r) };
     }
   });
 
@@ -801,28 +831,60 @@
         hasHeader: { type: "boolean", description: "是否包含表头（首行不参与排序）", default: true }
       }
     },
-    handler: async ({ sheet, range, keyColumn, order = "asc", hasHeader = true } = {}) => {
+    handler: async ({ sheet, range, keyColumn, order = "asc", hasHeader = true } = {}, ctx = {}) => {
       const target = await getSheetByName(sheet);
       const r = rangeOf(target, range);
       // 修 B48：直接用工作表自身的 Range 对象作排序键，不再拼 "SheetName!Addr" 字符串。
       // 旧写法在表名含空格/'-'/'(' 等字符时（如 "销售 2025"）必须写成 '销售 2025'!A1，
       // 不加引号会直接抛异常。用对象引用彻底绕开这个问题。
-      let keyRange;
-      if (/^[A-Za-z]+$/.test(String(keyColumn))) {
-        keyRange = target.Range(`${String(keyColumn).toUpperCase()}1`);
+      const col = String(keyColumn ?? "").trim().toUpperCase();
+      const index = /^[A-Z]{1,3}$/.test(col)
+        ? [...col].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - Number(r.Column) + 1
+        : Number(col);
+      if (!Number.isInteger(index) || index < 1 || index > r.Columns.Count) throw new Error("排序列不在区域内");
+      if (!Number.isInteger(SORT_ORDER[order])) throw new Error("排序方向应为 asc 或 desc");
+      const first = Number(r.Row) + (hasHeader ? 1 : 0);
+      const last = Number(r.Row) + Number(r.Rows.Count) - 1;
+      if (first > last) throw new Error("缺少排序数据");
+      const column = Number(r.Column) + index - 1;
+      const keyRange = target.Cells.Item(first, column);
+      const header = hasHeader ? YES_NO.yes : YES_NO.no;
+      const sort = target.Sort;
+      const runRangeSort = () => {
+        if (typeof r.Sort !== "function") return false;
+        r.Sort(keyRange, SORT_ORDER[order], undefined, undefined, undefined, undefined, undefined, header);
+        return true;
+      };
+      let usedSheetSort = false;
+      if (sort?.SortFields?.Add && sort.SetRange && sort.Apply) {
+        try {
+          sort.SortFields.Clear();
+          sort.SortFields.Add(keyRange, 0, SORT_ORDER[order]);
+          sort.SetRange(r);
+          sort.Header = header;
+          sort.Orientation = 1;
+          sort.Apply();
+          usedSheetSort = true;
+        } catch (e) {
+          if (!runRangeSort()) throw e;
+        }
       } else {
-        const idx = parseInt(keyColumn, 10);
-        if (!idx || idx < 1) throw new Error(`无效的 keyColumn：${keyColumn}`);
-        const startCell = r.Cells.Item(1, 1);
-        keyRange = target.Cells.Item(startCell.Row, startCell.Column + idx - 1);
+        r.Sort(keyRange, SORT_ORDER[order], undefined, undefined, undefined, undefined, undefined, header);
       }
-      r.Sort(
-        keyRange,
-        SORT_ORDER[order] || SORT_ORDER.asc,
-        undefined, undefined, undefined, undefined, undefined,
-        hasHeader ? YES_NO.yes : YES_NO.no
-      );
-      return { sheet: target.Name, range: r.Address, keyColumn, order, hasHeader };
+      // 只校验可直接比较的数值，文本顺序由宿主区域设置决定。
+      const key = target.Range(rangeAddress(keyRange) + ":" + rangeAddress(target.Cells.Item(last, column)));
+      const isNumericOutOfOrder = (vals) =>
+        vals.length > 1
+        && vals.every(Number.isFinite)
+        && vals.some((v, i) => i && (order === "asc" ? v < vals[i - 1] : v > vals[i - 1]));
+      let values = (await read2DChunked(target, key, "raw", ctx.signal)).flat();
+      if (isNumericOutOfOrder(values) && usedSheetSort && runRangeSort()) {
+        values = (await read2DChunked(target, key, "raw", ctx.signal)).flat();
+      }
+      if (isNumericOutOfOrder(values)) {
+        throw new Error("排序后数值顺序与请求不符");
+      }
+      return { sheet: target.Name, range: rangeAddress(r), keyColumn, order, hasHeader };
     }
   });
 
@@ -849,7 +911,7 @@
       if (!range) throw new Error("启用 AutoFilter 需要提供 range");
       const r = rangeOf(target, range);
       r.AutoFilter();
-      return { sheet: target.Name, range: r.Address, enabled: true };
+      return { sheet: target.Name, range: rangeAddress(r), enabled: true };
     }
   });
 
@@ -972,7 +1034,7 @@
       const r = rangeOf(target, range);
       if (dimension === "rows" || dimension === "both") r.EntireRow.AutoFit();
       if (dimension === "columns" || dimension === "both") r.EntireColumn.AutoFit();
-      return { sheet: target.Name, range: r.Address, dimension };
+      return { sheet: target.Name, range: rangeAddress(r), dimension };
     }
   });
 
@@ -1104,7 +1166,7 @@
       revealEtShape(app, shape);
       return {
         sheet: target.Name,
-        cell: cell || anchor?.Address || null,
+        cell: cell || rangeAddress(anchor) || null,
         fileName: localFileName,
         sourceFileName: fileName,
         shapeIndex: verified.afterShapeCount,
@@ -1182,7 +1244,7 @@
       const target = await getSheetByName(sheet);
       const r = rangeOf(target, range);
       r.FillDown();
-      return { sheet: target.Name, range: r.Address };
+      return { sheet: target.Name, range: rangeAddress(r) };
     }
   });
 
@@ -1199,7 +1261,7 @@
       const target = await getSheetByName(sheet);
       const r = rangeOf(target, range);
       r.FillRight();
-      return { sheet: target.Name, range: r.Address };
+      return { sheet: target.Name, range: rangeAddress(r) };
     }
   });
 
@@ -1221,7 +1283,7 @@
       const r = rangeOf(target, range);
       if (mode === "contents" || mode === "all") r.ClearContents();
       if (mode === "formats" || mode === "all") r.ClearFormats();
-      return { sheet: target.Name, range: r.Address, mode };
+      return { sheet: target.Name, range: rangeAddress(r), mode };
     }
   });
 
@@ -1244,7 +1306,7 @@
       const target = await getSheetByName(sheet);
       const r = rangeOf(target, range);
       r.NumberFormat = format;
-      return { sheet: target.Name, range: r.Address, format };
+      return { sheet: target.Name, range: rangeAddress(r), format };
     }
   });
 
@@ -1260,16 +1322,25 @@
         range: { type: "string" },
         h: { type: "string", enum: ["left", "center", "right", "fill", "justify", "distributed", "general"] },
         v: { type: "string", enum: ["top", "center", "bottom", "justify", "distributed"] },
+        horizontal: { type: "string", description: "h 的别名" },
+        vertical: { type: "string", description: "v 的别名" },
         wrap: { type: "boolean", description: "是否自动换行" }
       }
     },
-    handler: async ({ sheet, range, h, v, wrap } = {}) => {
+    handler: async ({ sheet, range, horizontal, vertical, h = horizontal, v = vertical, wrap } = {}) => {
+      if (h === undefined && v === undefined && wrap === undefined) throw new Error("请指定 h、v 或 wrap");
+      if ((h !== undefined && !Number.isInteger(HALIGN[h])) ||
+          (v !== undefined && !Number.isInteger(VALIGN[v])) ||
+          (wrap !== undefined && typeof wrap !== "boolean")) throw new Error("无效的对齐参数");
       const target = await getSheetByName(sheet);
       const r = rangeOf(target, range);
       if (h && HALIGN[h] != null) r.HorizontalAlignment = HALIGN[h];
       if (v && VALIGN[v] != null) r.VerticalAlignment = VALIGN[v];
       if (typeof wrap === "boolean") r.WrapText = wrap;
-      return { sheet: target.Name, range: r.Address, h, v, wrap };
+      if ((h && Number(r.HorizontalAlignment) !== HALIGN[h]) ||
+          (v && Number(r.VerticalAlignment) !== VALIGN[v]) ||
+          (wrap !== undefined && Boolean(r.WrapText) !== wrap)) throw new Error("对齐设置回读不一致");
+      return { sheet: target.Name, range: rangeAddress(r), h, v, wrap };
     }
   });
 
@@ -1295,7 +1366,7 @@
       const r = range ? rangeOf(target, range) : target.UsedRange;
       // Replace(What, Replacement, LookAt, SearchOrder, MatchCase)
       const ok = r.Replace(find, replace, undefined, undefined, !!matchCase);
-      return { sheet: target.Name, range: r.Address, find, replace, matched: !!ok };
+      return { sheet: target.Name, range: rangeAddress(r), find, replace, matched: !!ok };
     }
   });
 
@@ -1317,8 +1388,13 @@
       const app = await internal.getApp();
       const win = app.ActiveWindow;
       if (!win) throw new Error("未获取到活动窗口。");
-      // 先解冻避免叠加
+      // 先解冻并清理拆分残留，避免叠加
       try { win.FreezePanes = false; } catch (e) {}
+      try { win.Split = false; } catch (e) {}
+      try { win.SplitRow = 0; } catch (e) {}
+      try { win.SplitColumn = 0; } catch (e) {}
+      try { if ("SplitVertical" in win || Number(win.SplitVertical)) win.SplitVertical = 0; } catch (e) {}
+      try { if ("SplitHorizontal" in win || Number(win.SplitHorizontal)) win.SplitHorizontal = 0; } catch (e) {}
       win.SplitRow = splitRow;
       win.SplitColumn = splitColumn;
       win.FreezePanes = true;
@@ -1337,6 +1413,23 @@
       const win = app.ActiveWindow;
       if (!win) throw new Error("未获取到活动窗口。");
       win.FreezePanes = false;
+      try { if ("Split" in win || win.Split) win.Split = false; } catch (e) {}
+      win.SplitRow = 0;
+      win.SplitColumn = 0;
+      // WPS ET 解冻后可能在 XML 留下 ySplit/xSplit（对应 SplitVertical/SplitHorizontal 磅值），需一并清零。
+      try { if ("SplitVertical" in win || Number(win.SplitVertical)) win.SplitVertical = 0; } catch (e) {}
+      try { if ("SplitHorizontal" in win || Number(win.SplitHorizontal)) win.SplitHorizontal = 0; } catch (e) {}
+      try { if ("Split" in win || win.Split) win.Split = false; } catch (e) {}
+      if (
+        win.FreezePanes
+        || win.Split
+        || Number(win.SplitRow)
+        || Number(win.SplitColumn)
+        || Number(win.SplitVertical)
+        || Number(win.SplitHorizontal)
+      ) {
+        throw new Error("取消冻结后仍有拆分窗格");
+      }
       return { ok: true };
     }
   });
@@ -1362,7 +1455,7 @@
       const target = await getSheetByName(sheet);
       const r = rangeOf(target, cell);
       target.Hyperlinks.Add(r, address, undefined, screenTip, displayText || address);
-      return { sheet: target.Name, cell: r.Address, address, displayText: displayText || address };
+      return { sheet: target.Name, cell: rangeAddress(r), address, displayText: displayText || address };
     }
   });
 
@@ -1447,7 +1540,7 @@
       try { target.Activate(); } catch (e) {}
       const r = rangeOf(target, range);
       r.Select();
-      return { sheet: target.Name, range: r.Address };
+      return { sheet: target.Name, range: rangeAddress(r) };
     }
   });
 
@@ -1493,7 +1586,10 @@
         bold: { type: "boolean" }
       }
     },
-    handler: async ({ sheet, range, type, operator, value1, value2, rank, percent, bgColor, color, bold } = {}) => {
+    handler: async ({ sheet, range, type, operator, value, value1 = value, value2, rank, percent, bgColor, color, bold } = {}) => {
+      if (type === "cellIs") type = "cell_value";
+      if (operator === "greaterThan") operator = "greater";
+      if (type === "cell_value" && (value1 == null || value1 === "" || (operator && !Number.isInteger(CF_OPERATOR[operator])))) throw new Error("请检查条件格式 operator 和 value1");
       const target = await getSheetByName(sheet);
       const r = target.Range(range);
       const fcs = r.FormatConditions;
@@ -1531,7 +1627,7 @@
         throw new Error(`不支持的条件格式类型：${type}`);
       }
       try { fc.SetFirstPriority(); } catch (e) {}
-      return { sheet: target.Name, range: r.Address, type, applied: true };
+      return { sheet: target.Name, range: rangeAddress(r), type, applied: true };
     }
   });
 
@@ -1559,7 +1655,11 @@
         errorMessage: { type: "string" }
       }
     },
-    handler: async ({ sheet, range, type, source, operator, min, max, formula, alertStyle, inputMessage, errorMessage } = {}) => {
+    handler: async ({ sheet, range, type, source, formula1, operator, min, max, formula, alertStyle, inputMessage, errorMessage } = {}) => {
+      if (type === "list" && source == null && typeof formula1 === "string") source = formula1.replace(/^"(.*)"$/, "$1");
+      if (!Number.isInteger(DV_TYPE[type])) throw new Error("不支持的验证类型");
+      if (type === "list" && !source) throw new Error("list 类型需要 source（选项或区域）");
+      if (type === "custom" && !formula) throw new Error("custom 类型需要 formula");
       const target = await getSheetByName(sheet);
       const r = target.Range(range);
       const v = r.Validation;
@@ -1582,7 +1682,7 @@
       try { v.IgnoreBlank = true; } catch (e) {}
       try { if (inputMessage) { v.ShowInput = true; v.InputMessage = inputMessage; } } catch (e) {}
       try { if (errorMessage) { v.ShowError = true; v.ErrorMessage = errorMessage; } } catch (e) {}
-      return { sheet: target.Name, range: r.Address, type, applied: true };
+      return { sheet: target.Name, range: rangeAddress(r), type, applied: true };
     }
   });
 
@@ -1615,7 +1715,7 @@
       try { chart.SetSourceData(data); } catch (e) {}
       try { const ct = CHART_TYPE[chartType || "column"]; chart.ChartType = ct == null ? 51 : ct; } catch (e) {}
       if (title) { try { chart.HasTitle = true; chart.ChartTitle.Text = title; } catch (e) {} }
-      let addr = ""; try { addr = data.Address; } catch (e) {}
+      let addr = ""; try { addr = rangeAddress(data); } catch (e) {}
       return { sheet: target.Name, dataRange: addr, chartType: chartType || "column", applied: true };
     }
   });
@@ -1640,7 +1740,7 @@
       try { c.ClearComments(); } catch (e) {}
       const comment = c.AddComment(String(text));
       try { comment.Visible = false; } catch (e) {}
-      let addr = ""; try { addr = c.Address; } catch (e) {}
+      let addr = ""; try { addr = rangeAddress(c); } catch (e) {}
       return { sheet: target.Name, cell: addr, applied: true };
     }
   });
@@ -1651,9 +1751,7 @@
     description: "把当前工作簿导出为 PDF。path 省略时导到工作簿同目录同名 .pdf（工作簿需已保存到磁盘）。",
     parameters: { type: "object", properties: { path: { type: "string", description: "输出 PDF 完整路径，省略=同目录同名" } } },
     handler: async ({ path } = {}) => {
-      const internal = getHost();
-      const wb = await internal.getActiveWorkbook();
-      if (!wb) throw new Error("未检测到活动工作簿。");
+      const wb = await getActiveWorkbookOrThrow();
       const out = path || derivePdfPath(wb.FullName);
       if (!out) throw new Error("工作簿尚未保存到磁盘，请先保存或显式传 path。");
       wb.ExportAsFixedFormat(0 /*xlTypePDF*/, out);
@@ -1703,7 +1801,7 @@
       if (name) { try { lo.Name = name; } catch (e) {} }
       if (styleName) { try { lo.TableStyle = styleName; } catch (e) {} }
       if (totalRow) { try { lo.ShowTotals = true; } catch (e) {} }
-      let addr = ""; try { addr = lo.Range.Address; } catch (e) {}
+      let addr = ""; try { addr = rangeAddress(lo.Range); } catch (e) {}
       let tname = ""; try { tname = lo.Name; } catch (e) {}
       return { sheet: target.Name, range: addr, name: tname, applied: true };
     }
@@ -1733,7 +1831,7 @@
       }
       // Range.RemoveDuplicates(Columns, Header: xlYes=1/xlNo=2)
       r.RemoveDuplicates(cols, hasHeader === false ? 2 : 1);
-      let addr = ""; try { addr = r.Address; } catch (e) {}
+      let addr = ""; try { addr = rangeAddress(r); } catch (e) {}
       return { sheet: target.Name, range: addr, applied: true };
     }
   });
@@ -1744,7 +1842,7 @@
     description: "文本分列：把一列按分隔符拆成多列。range=源单列区域。delimiter：comma/tab/semicolon/space/other。other 时用 otherChar 指定字符。destination 省略=原地覆盖。",
     parameters: {
       type: "object",
-      required: ["range", "delimiter"],
+      required: ["range"],
       properties: {
         sheet: { type: "string" },
         range: { type: "string", description: "源单列区域，如 A1:A20" },
@@ -1753,7 +1851,8 @@
         destination: { type: "string", description: "结果起始单元格，省略=原地" }
       }
     },
-    handler: async ({ sheet, range, delimiter, otherChar, destination } = {}) => {
+    handler: async ({ sheet, range, delimiter = "comma", otherChar, destination } = {}) => {
+      if (!["comma", "tab", "semicolon", "space", "other"].includes(delimiter) || (delimiter === "other" && !otherChar)) throw new Error("请检查分列分隔符");
       const target = await getSheetByName(sheet);
       const r = target.Range(range);
       const dest = destination ? target.Range(destination) : r;
@@ -1811,10 +1910,23 @@
       }
     },
     handler: async ({ set } = {}) => {
-      const internal = getHost();
-      const wb = await internal.getActiveWorkbook();
-      if (!wb) throw new Error("未检测到活动工作簿。");
+      const wb = await getActiveWorkbookOrThrow();
       return { properties: readWriteDocProps(wb, set) };
+    }
+  });
+
+  registry.registerTool({
+    name: "et_save",
+    hosts: ["et"],
+    description: "保存已有路径的当前表格工作簿，expectedName 必须与当前文件名一致。",
+    parameters: { type: "object", required: ["expectedName"], properties: { expectedName: { type: "string" } } },
+    handler: async ({ expectedName } = {}) => {
+      const wb = await getActiveWorkbookOrThrow();
+      const name = wb.Name;
+      if (!expectedName || name !== expectedName) throw new Error("工作簿名称不匹配，已停止保存");
+      if (!wb.Path) throw new Error("工作簿没有路径，请使用 et_save_as");
+      if (wb.Save() === false || wb.Saved === false) throw new Error("工作簿未保存");
+      return { saved: true, name };
     }
   });
 
@@ -1828,9 +1940,7 @@
       properties: { path: { type: "string" }, format: { type: "string", enum: ["xlsx", "xls", "csv", "txt", "html"] } }
     },
     handler: async ({ path, format } = {}) => {
-      const internal = getHost();
-      const wb = await internal.getActiveWorkbook();
-      if (!wb) throw new Error("未检测到活动工作簿。");
+      const wb = await getActiveWorkbookOrThrow();
       const FMT = { xlsx: 51, xls: 56, csv: 6, txt: 42, html: 44 };
       wb.SaveAs(path, FMT[format] == null ? 51 : FMT[format]);
       return { path, format: format || "xlsx", applied: true };
@@ -1840,15 +1950,21 @@
   registry.registerTool({
     name: "et_print",
     hosts: ["et"],
-    description: "打印当前工作簿（默认打印机）。copies 可选份数。",
+    description: "请求默认打印机打印当前工作簿。copies 可选份数。未确认时请检查打印队列，勿自动重试。",
     parameters: { type: "object", properties: { copies: { type: "integer", minimum: 1 } } },
-    handler: async ({ copies } = {}) => {
-      const internal = getHost();
-      const wb = await internal.getActiveWorkbook();
-      if (!wb) throw new Error("未检测到活动工作簿。");
-      if (Number(copies) > 1) { try { wb.PrintOut(undefined, undefined, Number(copies)); return { applied: true, copies: Number(copies) }; } catch (e) {} }
-      wb.PrintOut();
-      return { applied: true };
+    handler: async ({ copies = 1 } = {}) => {
+      if (!Number.isSafeInteger(copies) || copies < 1) throw new Error("打印份数必须为正整数");
+      const wb = await getActiveWorkbookOrThrow();
+      const response = await fetch(proxyBaseUrl() + "/printer-status", { cache: "no-store" });
+      if (!response.ok) throw new Error("无法查询打印机状态，未执行打印");
+      const status = await response.json();
+      if (!status.ok) throw new Error("无法查询打印机状态，未执行打印");
+      if (status.available === false) throw new Error("未检测到可用打印机，未执行打印");
+      // PrintOut 可能弹窗后返回空值。异常或结果不明时不能补打一份。
+      const result = copies === 1 ? await wb.PrintOut() : await wb.PrintOut(undefined, undefined, copies);
+      if (result === false) throw new Error("WPS 打印失败或已取消");
+      if (result !== true) throw new Error("WPS 未确认打印任务是否已提交，请检查打印队列，勿重复打印");
+      return { submitted: true, copies };
     }
   });
 
@@ -1891,14 +2007,117 @@
         range: { type: "string" },
         groupBy: { type: "integer", description: "分组列号(区域内1起)" },
         func: { type: "string", enum: ["sum", "count", "average", "max", "min"] },
-        totalColumns: { type: "array", items: { type: "integer" }, description: "要汇总的列号数组" }
+        totalColumns: { type: "array", items: { type: "integer" }, description: "要汇总的列号数组" },
+        replace: { type: "boolean", description: "是否替换现有分类汇总（默认 true）" },
+        pageBreaks: { type: "boolean", description: "是否在每组后插入分页符（默认 false）" },
+        summaryBelowData: { type: "boolean", description: "汇总行是否放在数据下方（默认 true）" },
+        allowUnsorted: { type: "boolean", description: "是否跳过分组列连续性（排序）预检（默认 false）" }
       }
     },
-    handler: async ({ sheet, range, groupBy, func, totalColumns } = {}) => {
+    handler: async ({ sheet, range, groupBy, func, sumColumns, totalColumns = sumColumns, replace, pageBreaks, summaryBelowData, allowUnsorted = false } = {}) => {
       const target = await getSheetByName(sheet);
-      const r = target.Range(range);
+      const r = rangeOf(target, range);
+      if (r.Rows?.Count != null && Number(r.Rows.Count) < 2) {
+        throw new Error("分类汇总区域至少需要包含表头和 1 行数据");
+      }
       // Range.Subtotal(GroupBy, Function, TotalList[, Replace, PageBreaks, SummaryBelowData])
-      r.Subtotal(Number(groupBy), SUBTOTAL_FN[func || "sum"], totalColumns);
+      const width = Number(r.Columns.Count);
+      const columnIndex = (col) => {
+        const index = /^[A-Za-z]+$/.test(String(col)) && typeof col === "string"
+          ? [...col.toUpperCase()].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - Number(r.Column) + 1
+          : Number(col);
+        if (!Number.isInteger(index) || !(index >= 1 && index <= width)) throw new Error("分类汇总列超出区域");
+        return index;
+      };
+      const fn = SUBTOTAL_FN[func || "sum"];
+      if (!Number.isInteger(fn) || !Array.isArray(totalColumns) || !totalColumns.length) throw new Error("请检查 func 和 totalColumns");
+      const groupIdx = columnIndex(groupBy);
+      const totalIdxs = totalColumns.map(columnIndex);
+
+      // 若区域值可读，先校验分组列是否已连续归类（排序），并记录原始数据行以便校验未改写数据行。
+      let beforeDataRows = null;
+      let uniqueGroups = 0;
+      const rowSignature = (row) => {
+        const g = row?.[groupIdx - 1];
+        const vals = totalIdxs.map((ci) => row?.[ci - 1]);
+        return JSON.stringify([g ?? "", ...vals.map((v) => v ?? "")]);
+      };
+      try {
+        if (Array.isArray(r.Value2)) {
+          const beforeRows = read2D(r, "raw");
+          if (beforeRows.length >= 2) {
+            beforeDataRows = beforeRows.slice(1);
+            const seen = new Set();
+            let prevKey = null;
+            let nonContiguous = false;
+            for (const row of beforeDataRows) {
+              const key = String(row?.[groupIdx - 1] ?? "");
+              if (prevKey !== null && key !== prevKey && seen.has(key)) {
+                nonContiguous = true;
+                break;
+              }
+              seen.add(key);
+              prevKey = key;
+            }
+            uniqueGroups = seen.size;
+            if (nonContiguous && !allowUnsorted) {
+              throw new Error("分类汇总前需先按分组列排序，检测到分组列未连续归类。");
+            }
+          }
+        }
+      } catch (e) {
+        if (e?.message?.includes("分类汇总前需先按分组列排序")) throw e;
+        beforeDataRows = null;
+      }
+
+      if (replace !== undefined || pageBreaks !== undefined || summaryBelowData !== undefined) {
+        r.Subtotal(
+          groupIdx,
+          fn,
+          totalIdxs,
+          replace === undefined ? true : !!replace,
+          !!pageBreaks,
+          summaryBelowData === undefined ? true : !!summaryBelowData
+        );
+      } else {
+        r.Subtotal(groupIdx, fn, totalIdxs);
+      }
+
+      // 回读校验：确认原始数据行未被 WPS Subtotal 改写/丢失。
+      if (beforeDataRows && beforeDataRows.length > 0 && target.Cells?.Item && typeof target.Range === "function") {
+        try {
+          const startRow = Number(r.Row) || 1;
+          const startCol = Number(r.Column) || 1;
+          const expectEndRow = startRow + beforeDataRows.length + Math.max(uniqueGroups, 1) + 2;
+          const usedLastRow = Number(target.UsedRange?.Row || 1) + Number(target.UsedRange?.Rows?.Count || 0) - 1;
+          const checkEndRow = Math.max(expectEndRow, usedLastRow || expectEndRow);
+          const checkAddr = rangeAddress(target.Cells.Item(startRow + 1, startCol))
+            + ":" + rangeAddress(target.Cells.Item(checkEndRow, startCol + width - 1));
+          if (checkAddr && !checkAddr.startsWith(":") && !checkAddr.endsWith(":")) {
+            const afterRows = read2D(target.Range(checkAddr), "raw");
+            if (Array.isArray(afterRows) && afterRows.length > 0) {
+              const expectedCounts = new Map();
+              for (const row of beforeDataRows) {
+                const sig = rowSignature(row);
+                expectedCounts.set(sig, (expectedCounts.get(sig) || 0) + 1);
+              }
+              for (const row of afterRows) {
+                const sig = rowSignature(row);
+                const cur = expectedCounts.get(sig) || 0;
+                if (cur > 0) expectedCounts.set(sig, cur - 1);
+              }
+              let missing = 0;
+              for (const rem of expectedCounts.values()) missing += rem;
+              if (missing > 0) {
+                throw new Error(`分类汇总异常：检测到 ${missing} 行原始数据被改写或丢失，请撤销后改用公式汇总。`);
+              }
+            }
+          }
+        } catch (e) {
+          if (e?.message?.includes("分类汇总异常")) throw e;
+        }
+      }
+
       return { sheet: target.Name, applied: true };
     }
   });
@@ -1919,11 +2138,15 @@
         type: { type: "string", enum: ["line", "column", "winloss"] }
       }
     },
-    handler: async ({ sheet, location, dataRange, type } = {}) => {
+    handler: async ({ sheet, range, location = range, dataRange, type } = {}) => {
+      if (!location || !dataRange) throw new Error("迷你图需要 location 和 dataRange");
       const target = await getSheetByName(sheet);
       const loc = target.Range(location);
       // Range.SparklineGroups.Add(Type, SourceData)
-      loc.SparklineGroups.Add(SPARK_TYPE[type || "line"], dataRange);
+      if (!loc) throw new Error("迷你图位置无效");
+      const groups = loc.SparklineGroups;
+      if (!groups?.Add) throw new Error("当前 WPS 不支持 SparklineGroups.Add");
+      groups.Add(SPARK_TYPE[type || "line"], dataRange);
       return { sheet: target.Name, location, type: type || "line", applied: true };
     }
   });
@@ -1941,8 +2164,25 @@
     },
     handler: async ({ sheet, range, styleName } = {}) => {
       const target = await getSheetByName(sheet);
-      target.Range(range).Style = String(styleName);
-      return { sheet: target.Name, range, styleName, applied: true };
+      const r = rangeOf(target, range);
+      const aliases = { Good: "好", Bad: "差", Neutral: "适中", Title: "标题", Note: "注释",
+        "Warning Text": "警告文本", Currency: "货币", Percent: "百分比" };
+      if (typeof styleName !== "string" || !styleName.trim()) throw new Error("请指定样式名称");
+      const local = Object.prototype.hasOwnProperty.call(aliases, styleName) ? aliases[styleName]
+        : styleName.replace(/^Accent([1-6])$/, "强调文字颜色 $1").replace(/^Heading ([1-4])$/, "标题 $1");
+      const names = [...new Set([styleName, local])];
+      for (const name of names) {
+        try {
+          r.Style = name;
+          const style = r.Style;
+          // Mac WPS 的 NameLocal 可能恒为 default，此时 Name 才是实际中文名。
+          const actual = typeof style === "string" ? style : style?.Name || style?.NameLocal;
+          if (names.includes(actual) || (style?.NameLocal !== "default" && names.includes(style?.NameLocal))) {
+            return { sheet: target.Name, range, styleName, actual, applied: true };
+          }
+        } catch (e) { /* 再试本地化名称 */ }
+      }
+      throw new Error("未能确认单元格样式：" + styleName);
     }
   });
 
@@ -1989,6 +2229,489 @@
         try { app.Goto(r, true); } catch (e) { try { r.Select(); } catch (e2) {} }
       }
       return { applied: true };
+    }
+  });
+
+  // ============ 表格美化（et_beautify_range）============
+  // 确定性一键美化：内核（四档布局 / 样式预设 / 网格线开关 / 按列内容对齐 / 列宽估算 / 隔行底纹）
+  // 见 js/sheet-beautify.js（WpsAiSheetBeautify）；这里只负责读区域、调内核、把 plan 落到 ET COM。
+  // 参考 WPS 稻壳「AI 表格排版」：LLM 只负责选档位（layout）和样式（preset），排版细节全部由内核决定。
+
+  // 单次美化允许的最大单元格数（rows*cols）。超大区域直接拒绝，提示缩小范围。
+  const ET_BEAUTIFY_CELL_CAP = 200000;
+
+  function sheetBeautifyKernel() {
+    const kernel = global.WpsAiSheetBeautify;
+    if (!kernel || typeof kernel.buildPlan !== "function") {
+      throw new Error("表格美化内核未加载（WpsAiSheetBeautify）。");
+    }
+    return kernel;
+  }
+
+  // 子区域：Range(左上, 右下)；单格直接返回单元格。构造失败退回 A1 地址字符串。
+  function sheetSubRange(sheet, r1, c1, r2, c2) {
+    if (r1 === r2 && c1 === c2) return sheet.Cells.Item(r1, c1);
+    try {
+      return sheet.Range(sheet.Cells.Item(r1, c1), sheet.Cells.Item(r2, c2));
+    } catch (e) {
+      return sheet.Range(`${colNumToLetters(c1)}${r1}:${colNumToLetters(c2)}${r2}`);
+    }
+  }
+
+  async function applySheetBeautifyPlan(target, r, plan, signal) {
+    const applied = {};
+    const warnings = [];
+    const warn = (code) => { if (code && !warnings.includes(code) && warnings.length < 30) warnings.push(code); };
+    const rows = plan.rowCount, cols = plan.colCount, headerRows = plan.headerRows;
+    const top = Number(r.Row) || 1, left = Number(r.Column) || 1;
+    const lastRow = top + rows - 1, lastCol = left + cols - 1;
+
+    // 1) 先清掉区域内旧框线（含斜线），保证结果可复现
+    try {
+      const borders = r.Borders;
+      for (const idx of [BORDER_INDEX.edgeTop, BORDER_INDEX.edgeBottom, BORDER_INDEX.edgeLeft, BORDER_INDEX.edgeRight, BORDER_INDEX.insideHorizontal, BORDER_INDEX.insideVertical, BORDER_INDEX.diagonalDown, BORDER_INDEX.diagonalUp]) {
+        try { borders.Item(idx).LineStyle = LINE_STYLE.none; } catch (e) {}
+      }
+    } catch (e) { warn("clear_borders_failed"); }
+
+    // 2) 新框线：外框 / 内网格 / 表头下边线
+    const setBorder = (range, idx, weight) => {
+      try {
+        const b = range.Borders.Item(idx);
+        b.LineStyle = LINE_STYLE.solid;
+        b.Weight = BORDER_WEIGHT[weight];
+        b.Color = 0;
+        return true;
+      } catch (e) { warn("border_failed"); return false; }
+    };
+    if (plan.borders.outline) {
+      let ok = 0;
+      for (const idx of [BORDER_INDEX.edgeTop, BORDER_INDEX.edgeBottom, BORDER_INDEX.edgeLeft, BORDER_INDEX.edgeRight]) {
+        if (setBorder(r, idx, plan.borders.outline)) ok += 1;
+      }
+      if (ok) applied.outline = plan.borders.outline;
+    }
+    if (plan.borders.inside) {
+      let ok = 0;
+      for (const idx of [BORDER_INDEX.insideHorizontal, BORDER_INDEX.insideVertical]) {
+        if (setBorder(r, idx, plan.borders.inside)) ok += 1;
+      }
+      if (ok) applied.inside = plan.borders.inside;
+    }
+    if (headerRows > 0 && plan.borders.headerBottom) {
+      const headerRange = sheetSubRange(target, top + headerRows - 1, left, top + headerRows - 1, lastCol);
+      if (setBorder(headerRange, BORDER_INDEX.edgeBottom, plan.borders.headerBottom)) applied.headerBottom = plan.borders.headerBottom;
+    }
+
+    // 3) 字体 / 对齐 / 填充
+    try { r.Font.Size = plan.body.fontSize; } catch (e) { warn("body_font_failed"); }
+    if (headerRows > 0) {
+      const headerRange = sheetSubRange(target, top, left, top + headerRows - 1, lastCol);
+      try { headerRange.Font.Bold = !!plan.header.bold; } catch (e) { warn("header_bold_failed"); }
+      try { headerRange.Font.Size = plan.header.fontSize; } catch (e) { warn("header_font_failed"); }
+      if (plan.header.color != null) { try { headerRange.Font.Color = plan.header.color; } catch (e) { warn("header_color_failed"); } }
+      if (plan.header.fill != null) { try { headerRange.Interior.Color = plan.header.fill; } catch (e) { warn("header_fill_failed"); } }
+      try { headerRange.HorizontalAlignment = HALIGN.center; } catch (e) { warn("header_align_failed"); }
+      try { headerRange.VerticalAlignment = VALIGN.center; } catch (e) { warn("header_valign_failed"); }
+      if (plan.header.wrap) { try { headerRange.WrapText = true; } catch (e) { warn("header_wrap_failed"); } }
+      for (let i = 0; i < headerRows; i += 1) {
+        try { rowAt(target, top + i).RowHeight = plan.header.rowHeight; } catch (e) { warn("header_row_height_failed"); break; }
+      }
+    }
+    if (rows > headerRows) {
+      const bodyFirst = top + headerRows;
+      try { sheetSubRange(target, bodyFirst, left, lastRow, lastCol).VerticalAlignment = VALIGN.center; } catch (e) { warn("body_valign_failed"); }
+      for (let c = 0; c < cols; c += 1) {
+        await coYieldCheck(c, signal);
+        const value = HALIGN[plan.colAligns[c]];
+        if (value == null) continue;
+        try { sheetSubRange(target, bodyFirst, left + c, lastRow, left + c).HorizontalAlignment = value; } catch (e) { warn("body_align_failed"); break; }
+      }
+      for (const c of plan.wrapCols || []) {
+        try { sheetSubRange(target, bodyFirst, left + c - 1, lastRow, left + c - 1).WrapText = true; } catch (e) { warn("wrap_text_failed"); }
+      }
+      for (const rowIdx of plan.body.stripeRows || []) {
+        await coYieldCheck(rowIdx, signal);
+        if (plan.body.stripeFill == null) break;
+        try { sheetSubRange(target, top + rowIdx - 1, left, top + rowIdx - 1, lastCol).Interior.Color = plan.body.stripeFill; } catch (e) { warn("stripe_fill_failed"); break; }
+      }
+    }
+
+    // 4) 列宽（按内容估算）
+    if (plan.autoFitColumns) {
+      let okCols = 0;
+      for (let c = 0; c < cols; c += 1) {
+        await coYieldCheck(c, signal);
+        try { columnAt(target, left + c).ColumnWidth = plan.columns[c].width; okCols += 1; } catch (e) { warn("column_width_failed"); break; }
+      }
+      if (okCols) applied.columnWidths = plan.columns.map((col) => col.width);
+    }
+    // 5) 行高自适应
+    if (plan.autoFitRows) {
+      try { r.EntireRow.AutoFit(); applied.autoFitRows = true; } catch (e) { warn("row_autofit_failed"); }
+    }
+    return { applied, warnings };
+  }
+
+  registry.registerTool({
+    name: "et_beautify_range",
+    hosts: ["et"],
+    description: "一键表格美化（确定性排版，模型只需选档位和样式）：按 样式预设 preset（grid 网格 / stripe 隔行底纹 / plain 简约）+ 四档布局 layout（compact 紧凑 / middle 适中 / wide 宽松 / screen 适屏）+ 网格线开关 gridLines，一次完成表头加粗/居中/底纹/字号/行高、表头下边线、按列内容自动对齐（数字右对齐、序号/短文本居中、长文本左对齐）、长文本列自动换行、隔行底纹、按内容估算列宽（screen 档按目标屏宽缩放）、可选行高自适应。range 省略时美化整表 UsedRange。返回排版摘要、实际应用项与 warnings；dryRun=true 只返回计划不改文档。",
+    parameters: {
+      type: "object",
+      properties: {
+        sheet: { type: "string", description: "工作表名称，留空表示当前活动工作表" },
+        range: { type: "string", description: "要美化的表格区域，如 A1:F20；省略=整表 UsedRange" },
+        layout: { type: "string", enum: ["compact", "middle", "wide", "screen"], description: "布局档位：compact 紧凑（字段多、列窄）/ middle 适中（默认）/ wide 宽松（汇报展示）/ screen 适屏（列多、铺满一屏并自适应行高）" },
+        preset: { type: "string", enum: ["grid", "stripe", "plain"], description: "样式预设：grid 网格（默认，深蓝表头+全网格）/ stripe 隔行底纹（长表易读）/ plain 简约（浅色表头+仅表头下边线）" },
+        gridLines: { type: "boolean", description: "是否画内网格线；省略按预设（grid/stripe=true，plain=false）" },
+        headerRows: { type: "integer", minimum: 0, maximum: 3, description: "表头行数；省略自动检测（首行像表头则为 1）" },
+        headerBold: { type: "boolean", description: "表头是否加粗，默认 true" },
+        headerFill: { type: "string", description: "表头填充色 #RRGGBB；传 none 取消填充；省略按预设" },
+        stripeFill: { type: "string", description: "隔行底纹色 #RRGGBB；省略按预设；传 none 取消" },
+        bodyAlign: { type: "string", enum: ["auto", "left", "center", "right"], description: "正文对齐方式，默认 auto（按列内容类型自动决定）" },
+        autoFitColumns: { type: "boolean", description: "按内容估算并设置列宽，默认 true" },
+        autoFitRows: { type: "boolean", description: "行高自适应（EntireRow.AutoFit）；省略按布局（screen=true，其余 false）" },
+        screenWidthChars: { type: "number", description: "screen 档目标总列宽（字符数，40-200），默认 100" },
+        dryRun: { type: "boolean", description: "true 只返回排版计划，不改文档" }
+      }
+    },
+    handler: async (opts = {}, ctx = {}) => {
+      const kernel = sheetBeautifyKernel();
+      const target = await getSheetByName(opts.sheet);
+      const r = opts.range ? rangeOf(target, opts.range) : target.UsedRange;
+      let rowCount = 0, colCount = 0;
+      try { rowCount = Number(r.Rows.Count) || 0; colCount = Number(r.Columns.Count) || 0; } catch (e) {}
+      if (rowCount && colCount && rowCount * colCount > ET_BEAUTIFY_CELL_CAP) {
+        throw new Error(`区域过大（${rowCount} 行 × ${colCount} 列），请缩小 range 分批美化`);
+      }
+      const raw = await read2DChunked(target, r, "raw", ctx.signal);
+      const values = kernel.toTextMatrix(raw);
+      const plan = kernel.buildPlan({
+        values,
+        layout: opts.layout,
+        preset: opts.preset,
+        gridLines: opts.gridLines,
+        headerRows: opts.headerRows,
+        headerBold: opts.headerBold,
+        headerFill: opts.headerFill,
+        stripeFill: opts.stripeFill,
+        bodyAlign: opts.bodyAlign,
+        autoFitColumns: opts.autoFitColumns,
+        autoFitRows: opts.autoFitRows,
+        screenWidthChars: opts.screenWidthChars
+      });
+      const text = kernel.summary(plan);
+      const address = rangeAddress(r) || opts.range || "";
+      if (opts.dryRun) {
+        return { sheet: target.Name, range: address, dryRun: true, plan, summary: text };
+      }
+      const { applied, warnings } = await applySheetBeautifyPlan(target, r, plan, ctx.signal);
+      return {
+        sheet: target.Name,
+        range: address,
+        layout: plan.layout,
+        layoutLabel: plan.layoutLabel,
+        preset: plan.preset,
+        presetLabel: plan.presetLabel,
+        rows: plan.rowCount,
+        cols: plan.colCount,
+        headerRows: plan.headerRows,
+        applied,
+        warnings,
+        summary: text
+      };
+    }
+  });
+
+  // ---- 批量工具（Excel：一次调用处理多区域格式/写入/批注） ----
+
+  registry.registerTool({
+    name: "et_batch_format_ranges",
+    hosts: ["et"],
+    description: "批量设置多个区域的格式/数字格式/对齐/列宽/行高（一次调用处理多列或多区域，避免逐列调用 et_format_range / et_set_number_format / et_set_column_width）。",
+    parameters: {
+      type: "object",
+      required: ["items"],
+      properties: {
+        sheet: { type: "string", description: "默认工作表名称，留空表示活动表" },
+        items: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["range"],
+            properties: {
+              sheet: { type: "string" },
+              range: { type: "string" },
+              bold: { type: "boolean" },
+              italic: { type: "boolean" },
+              fontName: { type: "string" },
+              fontSize: { type: "number" },
+              color: { type: "string", description: "#RRGGBB" },
+              bgColor: { type: "string", description: "#RRGGBB" },
+              numberFormat: { type: "string", description: "如 #,##0.00 / 0.0% / yyyy-mm-dd" },
+              hAlign: { type: "string", enum: ["left", "center", "right"] },
+              vAlign: { type: "string", enum: ["top", "center", "bottom"] },
+              wrap: { type: "boolean" },
+              columnWidth: { type: "number" },
+              rowHeight: { type: "number" }
+            }
+          }
+        }
+      }
+    },
+    handler: async ({ sheet, items } = {}) => {
+      const list = Array.isArray(items) ? items : [];
+      if (!list.length) throw new Error("items 不能为空。");
+      if (list.length > 100) throw new Error("单次最多处理 100 个区域。");
+      const H_MAP = { left: -4131, center: -4108, right: -4152 };
+      const V_MAP = { top: -4160, center: -4108, bottom: -4107 };
+      let updated = 0;
+      const errors = [];
+      for (let i = 0; i < list.length; i += 1) {
+        const it = list[i] || {};
+        try {
+          const target = await getSheetByName(it.sheet || sheet);
+          const r = target.Range(String(it.range || ""));
+          if (typeof it.bold === "boolean") { try { r.Font.Bold = it.bold; } catch (e) {} }
+          if (typeof it.italic === "boolean") { try { r.Font.Italic = it.italic; } catch (e) {} }
+          if (it.fontName) { try { r.Font.Name = it.fontName; } catch (e) {} }
+          if (it.fontSize != null && Number.isFinite(Number(it.fontSize))) { try { r.Font.Size = Number(it.fontSize); } catch (e) {} }
+          if (it.color) {
+            const c = parseColor(it.color);
+            if (c != null) { try { r.Font.Color = c; } catch (e) {} }
+          }
+          if (it.bgColor) {
+            const c = parseColor(it.bgColor);
+            if (c != null) { try { r.Interior.Color = c; } catch (e) {} }
+          }
+          if (it.numberFormat != null) { try { r.NumberFormat = String(it.numberFormat); } catch (e) {} }
+          if (it.hAlign && H_MAP[it.hAlign] != null) { try { r.HorizontalAlignment = H_MAP[it.hAlign]; } catch (e) {} }
+          if (it.vAlign && V_MAP[it.vAlign] != null) { try { r.VerticalAlignment = V_MAP[it.vAlign]; } catch (e) {} }
+          if (typeof it.wrap === "boolean") { try { r.WrapText = it.wrap; } catch (e) {} }
+          if (it.columnWidth != null && Number.isFinite(Number(it.columnWidth))) { try { r.EntireColumn.ColumnWidth = Number(it.columnWidth); } catch (e) {} }
+          if (it.rowHeight != null && Number.isFinite(Number(it.rowHeight))) { try { r.EntireRow.RowHeight = Number(it.rowHeight); } catch (e) {} }
+          updated += 1;
+        } catch (e) {
+          errors.push({ i, range: it.range, error: String(e?.message || e) });
+        }
+      }
+      return { total: list.length, updated, failed: errors.length, ...(errors.length ? { errors } : {}) };
+    }
+  });
+
+  registry.registerTool({
+    name: "et_batch_write_ranges",
+    hosts: ["et"],
+    description: "批量向多个不连续区域写入数据或公式（字符串以 '=' 开头按公式写入），一次调用完成多块汇总填写。",
+    parameters: {
+      type: "object",
+      required: ["items"],
+      properties: {
+        sheet: { type: "string" },
+        items: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["range", "values"],
+            properties: {
+              sheet: { type: "string" },
+              range: { type: "string" },
+              values: { type: "array", items: { type: "array" } }
+            }
+          }
+        }
+      }
+    },
+    handler: async ({ sheet, items } = {}) => {
+      const list = Array.isArray(items) ? items : [];
+      if (!list.length) throw new Error("items 不能为空。");
+      if (list.length > 50) throw new Error("单次最多写入 50 个区域。");
+      let written = 0;
+      const errors = [];
+      for (let i = 0; i < list.length; i += 1) {
+        const it = list[i] || {};
+        try {
+          const vals = Array.isArray(it.values) ? it.values : null;
+          if (!vals || !vals.length || !Array.isArray(vals[0])) throw new Error("values 必须是二维数组");
+          const target = await getSheetByName(it.sheet || sheet);
+          const rows = vals.length;
+          const cols = vals[0].length;
+          const start = target.Range(String(it.range || ""));
+          const dest = target.Range(start.Cells(1, 1), start.Cells(rows, cols));
+          dest.Value2 = vals;
+          written += 1;
+        } catch (e) {
+          errors.push({ i, range: it.range, error: String(e?.message || e) });
+        }
+      }
+      return { total: list.length, written, failed: errors.length, ...(errors.length ? { errors } : {}) };
+    }
+  });
+
+  registry.registerTool({
+    name: "et_batch_add_comments",
+    hosts: ["et"],
+    description: "批量给多个单元格添加批注（已有批注自动清除重写），适合异常检查一次标出全部问题单元格。",
+    parameters: {
+      type: "object",
+      required: ["items"],
+      properties: {
+        sheet: { type: "string" },
+        items: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["cell", "text"],
+            properties: {
+              sheet: { type: "string" },
+              cell: { type: "string" },
+              text: { type: "string" }
+            }
+          }
+        }
+      }
+    },
+    handler: async ({ sheet, items } = {}) => {
+      const list = Array.isArray(items) ? items : [];
+      if (!list.length) throw new Error("items 不能为空。");
+      if (list.length > 100) throw new Error("单次最多添加 100 条批注。");
+      let added = 0;
+      const errors = [];
+      for (let i = 0; i < list.length; i += 1) {
+        const it = list[i] || {};
+        try {
+          const target = await getSheetByName(it.sheet || sheet);
+          const cell = target.Range(String(it.cell || ""));
+          try { if (cell.Comment) cell.ClearComments(); } catch (e) {}
+          cell.AddComment(String(it.text || ""));
+          added += 1;
+        } catch (e) {
+          errors.push({ i, cell: it.cell, error: String(e?.message || e) });
+        }
+      }
+      return { total: list.length, added, failed: errors.length, ...(errors.length ? { errors } : {}) };
+    }
+  });
+
+  registry.registerTool({
+    name: "et_batch_set_formulas",
+    hosts: ["et"],
+    description: "批量给多个区域/列写入公式（一次完成汇总列、均值列、同比列等多组公式，公式可不带前导 '='）。",
+    parameters: {
+      type: "object",
+      required: ["items"],
+      properties: {
+        sheet: { type: "string" },
+        items: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["range", "formula"],
+            properties: {
+              sheet: { type: "string" },
+              range: { type: "string" },
+              formula: { type: "string" }
+            }
+          }
+        }
+      }
+    },
+    handler: async ({ sheet, items } = {}) => {
+      const list = Array.isArray(items) ? items : [];
+      if (!list.length) throw new Error("items 不能为空。");
+      let updated = 0;
+      const errors = [];
+      for (let i = 0; i < list.length; i += 1) {
+        const it = list[i] || {};
+        try {
+          const target = await getSheetByName(it.sheet || sheet);
+          const r = target.Range(String(it.range || ""));
+          const raw = String(it.formula || "").trim();
+          if (!raw) throw new Error("formula 不能为空");
+          r.Formula = raw.startsWith("=") ? raw : "=" + raw;
+          updated += 1;
+        } catch (e) {
+          errors.push({ i, range: it.range, error: String(e?.message || e) });
+        }
+      }
+      return { total: list.length, updated, failed: errors.length, ...(errors.length ? { errors } : {}) };
+    }
+  });
+
+  registry.registerTool({
+    name: "et_batch_clear",
+    hosts: ["et"],
+    description: "批量清空多个区域（支持 contents 仅清内容 / formats 仅清格式 / all 全清）。",
+    parameters: {
+      type: "object",
+      required: ["ranges"],
+      properties: {
+        sheet: { type: "string" },
+        ranges: { type: "array", items: { type: "string" } },
+        mode: { type: "string", enum: ["contents", "formats", "all"], default: "contents" }
+      }
+    },
+    handler: async ({ sheet, ranges, mode = "contents" } = {}) => {
+      const list = Array.isArray(ranges) ? ranges : [];
+      if (!list.length) throw new Error("ranges 不能为空。");
+      const target = await getSheetByName(sheet);
+      let cleared = 0;
+      const errors = [];
+      for (let i = 0; i < list.length; i += 1) {
+        const addr = String(list[i] || "");
+        try {
+          const r = target.Range(addr);
+          if (mode === "all") r.Clear();
+          else if (mode === "formats") r.ClearFormats();
+          else r.ClearContents();
+          cleared += 1;
+        } catch (e) {
+          errors.push({ i, range: addr, error: String(e?.message || e) });
+        }
+      }
+      return { total: list.length, cleared, mode, failed: errors.length, ...(errors.length ? { errors } : {}) };
+    }
+  });
+
+  registry.registerTool({
+    name: "et_read_multiple_ranges",
+    hosts: ["et"],
+    description: "一次读取多个不连续区域或跨工作表区域的值，大幅减少勘察轮数。",
+    parameters: {
+      type: "object",
+      required: ["items"],
+      properties: {
+        sheet: { type: "string" },
+        items: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["range"],
+            properties: {
+              sheet: { type: "string" },
+              range: { type: "string" }
+            }
+          }
+        }
+      }
+    },
+    handler: async ({ sheet, items } = {}) => {
+      const list = Array.isArray(items) ? items : [];
+      if (!list.length) throw new Error("items 不能为空。");
+      const results = [];
+      for (let i = 0; i < list.length; i += 1) {
+        const it = list[i] || {};
+        try {
+          const target = await getSheetByName(it.sheet || sheet);
+          const r = target.Range(String(it.range || ""));
+          const v = r.Value2;
+          results.push({ sheet: target.Name, range: it.range, values: Array.isArray(v) ? v : [[v]] });
+        } catch (e) {
+          results.push({ sheet: it.sheet || sheet || "", range: it.range, error: String(e?.message || e) });
+        }
+      }
+      return { count: results.length, results };
     }
   });
 })(window);

@@ -1,0 +1,1449 @@
+/* ==========================================================================
+   聊天界面 · BoardUI 风格视觉刷新（chat-boardui.css）
+   --------------------------------------------------------------------------
+   参考组件库 BoardUI（agent-chat / agent-composer / agent-thinking /
+   pill-tab / composer-loader）的设计语言，只做外观层覆盖，不改任何 DOM 结构
+   与交互行为：
+
+   1. 白色外框 + 中性浅灰圆角聊天画布（neutral-100 / rounded-3xl）
+   2. 用户消息 = 白色圆角小气泡（rounded-2xl + 1px 接触阴影），右对齐
+   3. 助手回复去卡片化：直接排在画布上，细字重、克制留白、细竖轨时间轴
+   4. 输入区 = 白色整圆角胶囊 + 圆形图标按钮 + 主渐变圆形发送键；
+      生成中沿胶囊描边跑一圈流光（ComposerLoader 的轻量 CSS 版）
+   5. 思考态 = 3×3 点阵波 + 文字流光（shimmer）
+   6. 顶部 tab 改为 BoardUI 的浅蓝胶囊（accent-50 底 + accent 文字）
+   ========================================================================== */
+
+:root {
+  /* BoardUI neutral ramp */
+  --bui-white: #ffffff;
+  --bui-neutral-50: #fafafa;
+  --bui-neutral-100: #f7f7f7;
+  --bui-neutral-200: #ebebeb;
+  --bui-neutral-300: #d4d4d4;
+  --bui-neutral-400: #a3a3a3;
+  --bui-neutral-500: #737373;
+  --bui-neutral-600: #525252;
+  --bui-neutral-700: #404040;
+  --bui-neutral-800: #262626;
+  --bui-neutral-900: #171717;
+  --bui-neutral-950: #0a0a0a;
+
+  /* BoardUI accent blue ramp */
+  --bui-accent-50: #eff6ff;
+  --bui-accent-100: #dbeafe;
+  --bui-accent-200: #bfdbfe;
+  --bui-accent-400: #3392ff;
+  --bui-accent-500: #2b7fff;
+  --bui-accent-600: #155dfc;
+  --bui-accent-700: #193cb8;
+
+  /* BoardUI elevation */
+  --bui-shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+  --bui-shadow-card: 0 1px 1px 0 rgb(0 0 0 / 0.05);
+  --bui-shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.06), 0 1px 3px 0 rgb(0 0 0 / 0.10);
+  --bui-shadow-md: 0 2px 4px -1px rgb(0 0 0 / 0.06), 0 4px 6px -1px rgb(0 0 0 / 0.10);
+  --bui-shadow-lg: 0 4px 6px -2px rgb(0 0 0 / 0.05), 0 10px 15px -3px rgb(0 0 0 / 0.10);
+
+  --bui-gradient-primary: linear-gradient(180deg, var(--bui-accent-500) 0%, var(--bui-accent-600) 100%);
+  --bui-gradient-primary-hover: linear-gradient(180deg, var(--bui-accent-400) 0%, var(--bui-accent-500) 100%);
+
+  --chat-surface: var(--bui-neutral-100);
+}
+
+/* --------------------------------------------------------------------------
+   外框：白底页面 + 无边框头部 + 胶囊 tab 栏（BoardUI agent-chat 外框）
+   -------------------------------------------------------------------------- */
+
+body {
+  background: var(--bui-white);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.app-shell {
+  padding: 10px 12px 12px;
+  gap: 6px;
+}
+
+@media (max-width: 420px) {
+  .app-shell {
+    padding: 8px 8px 10px;
+  }
+}
+
+.app-header {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 2px 2px 0;
+  gap: 8px;
+}
+
+.brand-name {
+  color: var(--bui-neutral-950);
+  letter-spacing: -0.01em;
+}
+
+.brand-version {
+  color: var(--bui-neutral-400);
+}
+
+/* 模型选择：白色胶囊 + xs 阴影，替代原来的方角描边下拉 */
+.model-select-btn {
+  border: 1px solid var(--bui-neutral-200);
+  border-radius: 999px;
+  padding: 5px 10px 5px 12px;
+  background: var(--bui-white);
+  box-shadow: var(--bui-shadow-xs);
+  color: var(--bui-neutral-600);
+  font-size: 12px;
+  transition: border-color 0.15s, background 0.15s, box-shadow 0.15s, color 0.15s;
+}
+
+.model-select-btn:hover {
+  border-color: var(--bui-neutral-300);
+  background: var(--bui-neutral-50);
+  color: var(--bui-neutral-950);
+}
+
+.model-select-btn[aria-expanded="true"] {
+  border-color: var(--bui-accent-400);
+  color: var(--bui-neutral-950);
+  box-shadow: 0 0 0 3px rgb(43 127 255 / 0.12);
+}
+
+.model-select-caret {
+  color: var(--bui-neutral-400);
+}
+
+/* 头部圆形图标按钮：无边框，hover 浅灰底 */
+.app-header .icon-btn {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--bui-neutral-500);
+  transition: background 0.15s, color 0.15s;
+}
+
+.app-header .icon-btn:hover {
+  background: var(--bui-neutral-100);
+  color: var(--bui-neutral-950);
+}
+
+.app-header .badge {
+  border: 0;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.app-header .badge-muted,
+.app-header .badge-success,
+.app-header .badge-error {
+  background: var(--bui-neutral-100);
+  color: var(--bui-neutral-500);
+}
+
+.app-header .badge-success {
+  background: #ecfdf3;
+  color: #15803d;
+}
+
+.app-header .badge-error {
+  background: #fef2f2;
+  color: #b42318;
+}
+
+.app-header .badge-warning {
+  background: #fffbeb;
+  color: #92400e;
+}
+
+/* Tab 栏：BoardUI PillTab（blue）—— 透明轨道 + 浅蓝选中胶囊 */
+.tab-bar {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 2px 2px 4px;
+  gap: 4px;
+}
+
+.tab-btn {
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--bui-neutral-500);
+  transition: background 0.15s, color 0.15s;
+}
+
+.tab-btn:hover {
+  background: var(--bui-neutral-100);
+  color: var(--bui-neutral-950);
+}
+
+.tab-btn.active {
+  background: var(--bui-accent-50);
+  color: var(--bui-accent-600);
+  font-weight: 600;
+}
+
+.tab-btn.active:hover {
+  background: var(--bui-accent-100);
+  color: var(--bui-accent-700);
+}
+
+.tab-badge {
+  background: var(--bui-accent-500);
+}
+
+.tab-bar-action {
+  border-radius: 999px;
+  color: var(--bui-neutral-500);
+  font-weight: 500;
+  transition: background 0.15s, color 0.15s;
+}
+
+.tab-bar-action.icon-only {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  align-items: center;
+  justify-content: center;
+}
+
+.tab-bar-action:hover {
+  background: var(--bui-neutral-100);
+  color: var(--bui-neutral-950);
+}
+
+.tab-bar-action.active {
+  background: var(--bui-accent-50);
+  color: var(--bui-accent-600);
+}
+
+/* 其余面板（改动记录 / 生图）同步为中性大圆角 */
+.panel {
+  border-color: var(--bui-neutral-200);
+  border-radius: 20px;
+}
+
+/* --------------------------------------------------------------------------
+   聊天画布：BoardUI agent-chat 的 rounded-3xl + neutral-100 表面
+   在 #aiView 内把中性色板整体切到 BoardUI 语义（文字/描边/分隔线/表面），
+   时间轴等子组件直接继承即可。
+   -------------------------------------------------------------------------- */
+
+#aiView.panel {
+  --text: var(--bui-neutral-950);
+  --text-secondary: var(--bui-neutral-600);
+  --muted: var(--bui-neutral-500);
+  --border: var(--bui-neutral-200);
+  --border-strong: var(--bui-neutral-300);
+  --divider: var(--bui-neutral-200);
+  --panel: var(--bui-white);
+  --panel-alt: var(--bui-white);
+  --primary-soft: var(--bui-accent-50);
+  --primary-soft-hover: var(--bui-accent-100);
+
+  background: var(--chat-surface);
+  border: 0;
+  border-radius: 24px;
+  box-shadow: var(--bui-shadow-xs);
+  padding: 12px 8px 8px;
+  gap: 6px;
+}
+
+/* 对话流：更舒展的留白（滚动条走 boardui-theme.css 第 22 节的全局 6px 细滚动条） */
+#aiView .chat-stream {
+  padding: 4px 6px 16px;
+  gap: 12px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+/* --------------------------------------------------------------------------
+   空状态：BoardUI EmptyState —— 居中标题 + 副文案 + 白色胶囊建议 chip
+   -------------------------------------------------------------------------- */
+
+#aiView .chat-empty-guide {
+  top: 24%;
+  left: 16px;
+  right: 16px;
+  color: var(--bui-neutral-500);
+}
+
+#aiView .chat-empty-guide h2 {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--bui-neutral-950);
+  margin: 0 0 6px;
+}
+
+#aiView .chat-empty-guide p {
+  max-width: 260px;
+  margin: 0 auto 18px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--bui-neutral-500);
+}
+
+#aiView .chat-empty-guide button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  margin: 4px;
+  padding: 8px 14px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--bui-white);
+  color: var(--bui-neutral-600);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  text-align: center;
+  box-shadow: var(--bui-shadow-xs);
+  transition: background 0.15s, color 0.15s, box-shadow 0.15s, transform 0.15s;
+}
+
+#aiView .chat-empty-guide button:hover {
+  border-color: transparent;
+  background: var(--bui-white);
+  color: var(--bui-neutral-950);
+  box-shadow: var(--bui-shadow-sm);
+  transform: translateY(-1px);
+}
+
+/* 回到最新：磨砂白胶囊 + md 阴影 */
+#aiView .chat-jump-latest {
+  right: 12px;
+  bottom: 10px;
+  padding: 6px 12px 6px 9px;
+  border: 1px solid rgb(0 0 0 / 0.04);
+  background: rgb(255 255 255 / 0.92);
+  color: var(--bui-neutral-800);
+  font-weight: 500;
+  box-shadow: var(--bui-shadow-md);
+  backdrop-filter: saturate(140%) blur(10px);
+  -webkit-backdrop-filter: saturate(140%) blur(10px);
+}
+
+#aiView .chat-jump-latest svg {
+  color: var(--bui-neutral-500);
+}
+
+#aiView .chat-jump-latest:hover {
+  color: var(--bui-neutral-950);
+  box-shadow: var(--bui-shadow-lg);
+}
+
+/* --------------------------------------------------------------------------
+   用户消息：白色圆角气泡（BoardUI AgentMessage user）
+   rounded-2xl + 1px 接触阴影 + 最大 75~82% 宽，右对齐
+   -------------------------------------------------------------------------- */
+
+/* 复制 / 填回按钮与文字排在同一行（按钮在右），不再单独占一行——
+   单行用户消息气泡高度从 ~63px 收到 ~32px，多行消息也省掉一整行按钮高度。 */
+#aiView .tl-msg.tl-user {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 82%;
+  padding: 6px 4px 6px 10px;
+  border-radius: 14px;
+  background: var(--bui-white);
+  color: var(--bui-neutral-950);
+  box-shadow: var(--bui-shadow-card);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+#aiView .tl-user > .tl-body {
+  order: 1;
+  min-width: 0;
+}
+
+#aiView .tl-user-actions {
+  order: 2;
+  flex: 0 0 auto;
+  align-self: center;
+  gap: 0;
+  margin-bottom: 0;
+}
+
+#aiView .tl-user-act {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  color: var(--bui-neutral-400);
+  transition: background 0.15s, color 0.15s;
+}
+
+#aiView .tl-user-act:hover {
+  background: var(--bui-neutral-100);
+  color: var(--bui-neutral-800);
+}
+
+/* 快捷指令操作盒子：同样落在白色气泡里，内部按钮去边框 */
+#aiView .tl-user[data-quickaction="1"] {
+  padding: 4px 4px 4px 8px;
+}
+
+#aiView .tl-quickaction-toggle {
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--bui-neutral-950);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+#aiView .tl-quickaction-toggle:hover {
+  background: var(--bui-neutral-100);
+  color: var(--bui-neutral-950);
+}
+
+#aiView .tl-quickaction-detail {
+  padding: 0 8px 6px;
+  color: var(--bui-neutral-500);
+  font-size: 12px;
+}
+
+/* 用户附件缩略 chip：贴在气泡下方，浅灰胶囊 */
+#aiView .chat-msg.user-attachments {
+  align-self: flex-end;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+#aiView .user-attach-chip {
+  padding: 3px 8px 3px 4px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--bui-white);
+  color: var(--bui-neutral-500);
+  box-shadow: var(--bui-shadow-xs);
+  font-size: 11px;
+}
+
+#aiView .user-attach-chip.is-viewable:hover {
+  border-color: transparent;
+  color: var(--bui-neutral-950);
+}
+
+/* --------------------------------------------------------------------------
+   助手消息：去卡片化，直接排在画布上（BoardUI 正文排版）
+   -------------------------------------------------------------------------- */
+
+#aiView .tl-msg.tl-assistant {
+  padding: 2px 2px 10px;
+  color: var(--bui-neutral-950);
+}
+
+#aiView .tl-assistant .tl-label {
+  margin-bottom: 1px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--bui-neutral-950);
+}
+
+#aiView .tl-meta {
+  margin-bottom: 6px;
+  font-size: 11px;
+  color: var(--bui-neutral-400);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 过程时间轴：细竖轨 + 浅色节点 + 克制的灰字 */
+#aiView .tl-rail {
+  margin-left: 4px;
+  padding-left: 16px;
+  border-left: 1px solid var(--bui-neutral-200);
+  gap: 2px;
+}
+
+#aiView .tl-step {
+  font-size: 12.5px;
+  color: var(--bui-neutral-500);
+}
+
+#aiView .tl-step-head {
+  gap: 7px;
+  min-height: 22px;
+}
+
+[data-expandable="1"] > .tl-step-head {
+  border-radius: 8px;
+  transition: color 0.15s;
+}
+
+[data-expandable="1"] > .tl-step-head:hover {
+  color: var(--bui-neutral-800);
+}
+
+#aiView .tl-step-icon {
+  color: var(--bui-neutral-400);
+}
+
+#aiView .tl-rail > .tl-step-process::before,
+#aiView .tl-rail > .tl-error::before {
+  left: -20px;
+  top: 7px;
+  width: 7px;
+  height: 7px;
+  background: var(--bui-neutral-300);
+  box-shadow: 0 0 0 2px var(--chat-surface);
+}
+
+#aiView .tl-rail > .tl-error::before {
+  background: #e5484d;
+}
+
+#aiView .tl-step-status-ok::before {
+  border-right-color: #12a150;
+  border-bottom-color: #12a150;
+}
+
+#aiView .tl-step-status-error::before {
+  background:
+    linear-gradient(45deg, transparent 45%, #e5484d 45%, #e5484d 55%, transparent 55%),
+    linear-gradient(-45deg, transparent 45%, #e5484d 45%, #e5484d 55%, transparent 55%);
+}
+
+#aiView .tl-step-status-running::before {
+  border-color: var(--bui-accent-100);
+  border-top-color: var(--bui-accent-500);
+}
+
+#aiView .tl-step-dur {
+  color: var(--bui-neutral-400);
+  font-variant-numeric: tabular-nums;
+}
+
+#aiView .tl-step-preview {
+  color: var(--bui-neutral-500);
+}
+
+/* 展开详情：白色圆角小卡片 + 接触阴影（浮在浅灰画布上） */
+#aiView .tl-step-detail {
+  margin: 4px 0 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--bui-neutral-200);
+  border-radius: 12px;
+  background: var(--bui-white);
+  box-shadow: var(--bui-shadow-card);
+  color: var(--bui-neutral-600);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+#aiView .tl-proc-text {
+  color: var(--bui-neutral-800);
+}
+
+#aiView .tl-proc-reasoning-label {
+  color: var(--bui-neutral-400);
+}
+
+#aiView .tl-proc-reasoning-text {
+  color: var(--bui-neutral-500);
+}
+
+/* 最后一个文本节点下方盖住竖线的色块 = 画布底色 */
+#aiView .tl-rail > .tl-text:last-child::before {
+  left: -17px;
+  background: var(--chat-surface);
+}
+
+/* 助手正文（markdown）：BoardUI 的正文排版 */
+#aiView .tl-step.tl-text {
+  padding: 2px 0 6px;
+  color: var(--bui-neutral-950);
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+
+#aiView .tl-step.tl-text > *:first-child {
+  margin-top: 0;
+}
+
+#aiView .tl-step.tl-text > *:last-child {
+  margin-bottom: 0;
+}
+
+#aiView .tl-step.tl-text p {
+  margin: 0 0 10px;
+}
+
+#aiView .tl-step.tl-text h1,
+#aiView .tl-step.tl-text h2,
+#aiView .tl-step.tl-text h3,
+#aiView .tl-step.tl-text h4 {
+  margin: 14px 0 6px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
+  color: var(--bui-neutral-950);
+}
+
+#aiView .tl-step.tl-text h1 { font-size: 17px; }
+#aiView .tl-step.tl-text h2 { font-size: 15px; }
+#aiView .tl-step.tl-text h3 { font-size: 14px; }
+#aiView .tl-step.tl-text h4 { font-size: 13.5px; }
+
+#aiView .tl-step.tl-text ul,
+#aiView .tl-step.tl-text ol {
+  margin: 4px 0 10px;
+  padding-left: 20px;
+}
+
+#aiView .tl-step.tl-text li {
+  margin: 3px 0;
+}
+
+#aiView .tl-step.tl-text li::marker {
+  color: var(--bui-neutral-400);
+}
+
+#aiView .tl-step.tl-text code {
+  padding: 1.5px 5px;
+  border-radius: 6px;
+  background: rgb(0 0 0 / 0.05);
+  color: var(--bui-neutral-800);
+  font-family: "Cascadia Code", Consolas, "SFMono-Regular", Menlo, monospace;
+  font-size: 12px;
+}
+
+#aiView .tl-step.tl-text pre {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--bui-neutral-200);
+  border-radius: 12px;
+  background: var(--bui-white);
+  box-shadow: var(--bui-shadow-card);
+  overflow-x: auto;
+  white-space: pre;
+}
+
+#aiView .tl-step.tl-text pre code {
+  padding: 0;
+  background: transparent;
+  color: var(--bui-neutral-800);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+#aiView .tl-step.tl-text blockquote {
+  margin: 8px 0;
+  padding: 2px 0 2px 12px;
+  border-left: 2px solid var(--bui-neutral-300);
+  border-radius: 0;
+  background: transparent;
+  color: var(--bui-neutral-500);
+}
+
+#aiView .tl-step.tl-text hr {
+  margin: 12px 0;
+  border: 0;
+  border-top: 1px solid var(--bui-neutral-200);
+}
+
+#aiView .tl-step.tl-text strong {
+  font-weight: 600;
+  color: var(--bui-neutral-950);
+}
+
+#aiView .md-table {
+  margin: 8px 0;
+  border-collapse: separate;
+  border-spacing: 0;
+  border: 1px solid var(--bui-neutral-200);
+  border-radius: 10px;
+  background: var(--bui-white);
+  overflow: hidden;
+  font-size: 12px;
+}
+
+#aiView .md-table th,
+#aiView .md-table td {
+  padding: 6px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--bui-neutral-200);
+}
+
+#aiView .md-table thead th {
+  background: var(--bui-neutral-50);
+  color: var(--bui-neutral-600);
+  font-weight: 600;
+}
+
+#aiView .md-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+#aiView .md-table tbody tr:nth-child(even) td {
+  background: transparent;
+}
+
+/* 错误块：白底红字圆角小卡，替代左侧红线块 */
+#aiView .tl-step.tl-error,
+#aiView .tl-msg.tl-error {
+  color: #b42318;
+}
+
+#aiView .tl-msg.tl-error {
+  padding: 8px 12px;
+  border: 1px solid #fecaca;
+  border-left: 1px solid #fecaca;
+  border-radius: 12px;
+  background: #fff5f5;
+}
+
+#aiView .tl-step.tl-text + .tl-step.tl-text {
+  padding-top: 0;
+}
+
+/* 过程摘要里的「回到对话继续」等 CTA */
+#aiView .tl-history-cta {
+  padding: 6px 12px;
+  border: 1px solid var(--bui-neutral-200);
+  border-radius: 999px;
+  background: var(--bui-white);
+  color: var(--bui-neutral-800);
+  font-weight: 500;
+  box-shadow: var(--bui-shadow-xs);
+}
+
+#aiView .tl-history-cta:hover {
+  border-color: var(--bui-neutral-300);
+  background: var(--bui-neutral-50);
+  color: var(--bui-neutral-950);
+}
+
+/* 实时状态条（时间轴尾部） */
+#aiView .tl-live-status {
+  margin-top: 4px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--bui-white);
+  box-shadow: var(--bui-shadow-card);
+  color: var(--bui-neutral-600);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* 待办清单卡片 */
+#aiView .chat-todo-panel {
+  border: 0;
+  border-radius: 16px;
+  background: var(--bui-white);
+  box-shadow: var(--bui-shadow-card);
+  padding: 10px 12px;
+}
+
+#aiView .chat-todo-bar {
+  height: 3px;
+  background: var(--bui-neutral-200);
+}
+
+#aiView .chat-todo-bar-inner {
+  background: var(--bui-accent-500);
+}
+
+/* 文档生成阶段卡片 */
+#aiView .tl-pipeline-cards,
+#aiView .tl-pipeline-outline,
+#aiView .tl-pipeline-resume {
+  padding: 12px 14px;
+  border: 1px solid var(--bui-neutral-200);
+  border-radius: 16px;
+  background: var(--bui-white);
+  box-shadow: var(--bui-shadow-card);
+}
+
+#aiView .tl-pipeline-resume {
+  border-color: var(--bui-neutral-200);
+  background: var(--bui-white);
+}
+
+/* --------------------------------------------------------------------------
+   旧版散落在聊天流里的气泡（思考 / 工具 / 快捷指令）：统一为白卡语言
+   -------------------------------------------------------------------------- */
+
+#aiView .chat-msg.tool {
+  border: 1px solid var(--bui-neutral-200);
+  border-radius: 12px;
+  background: var(--bui-white);
+  color: var(--bui-neutral-600);
+  box-shadow: var(--bui-shadow-card);
+}
+
+#aiView .chat-msg.tool.ok {
+  border-color: var(--bui-neutral-200);
+  background: var(--bui-white);
+  color: var(--bui-neutral-600);
+}
+
+#aiView .chat-msg.tool.err {
+  border-color: #fecaca;
+  background: #fff5f5;
+  color: #b42318;
+}
+
+#aiView .chat-msg.tool .chat-msg-avatar,
+#aiView .chat-msg.reasoning .chat-msg-avatar {
+  border: 1px solid var(--bui-neutral-200);
+  background: var(--bui-white);
+  box-shadow: var(--bui-shadow-xs);
+}
+
+#aiView .chat-msg.tool .tool-body {
+  border-top-color: var(--bui-neutral-200);
+  background: var(--bui-neutral-50);
+}
+
+#aiView .chat-msg.reasoning {
+  border: 0;
+  border-radius: 12px;
+  background: var(--bui-white);
+  color: var(--bui-neutral-500);
+  box-shadow: var(--bui-shadow-card);
+  font-style: normal;
+}
+
+#aiView .chat-msg.reasoning .reasoning-body {
+  border-top-color: var(--bui-neutral-200);
+  background: var(--bui-neutral-50);
+}
+
+#aiView .chat-msg.quick-action {
+  margin: 2px 0 2px auto;
+  border: 0;
+  border-radius: 16px;
+  background: var(--bui-white);
+  box-shadow: var(--bui-shadow-card);
+}
+
+#aiView .chat-msg.quick-action .chat-msg-avatar {
+  display: none;
+}
+
+#aiView .chat-msg.quick-action .chat-msg-label {
+  color: var(--bui-neutral-950);
+  font-weight: 600;
+}
+
+#aiView .chat-msg.quick-action .quick-action-hint,
+#aiView .chat-msg.quick-action .tool-chevron {
+  color: var(--bui-neutral-400);
+}
+
+#aiView .chat-msg.quick-action .tool-body {
+  border-top-color: var(--bui-neutral-200);
+  color: var(--bui-neutral-500);
+}
+
+/* --------------------------------------------------------------------------
+   思考指示：3×3 点阵波 + 文字流光（BoardUI AgentThinking wave）
+   markdown 结构只有 3 个 span，用 box-shadow 把每列向下复制成 3 行 → 3×3 点阵
+   -------------------------------------------------------------------------- */
+
+#aiView .chat-msg.assistant.thinking {
+  align-self: flex-start;
+  width: fit-content;
+  max-width: 100%;
+  gap: 0;
+  padding: 9px 14px 9px 12px;
+  border-radius: 999px;
+  background: var(--bui-white);
+  color: var(--bui-neutral-500);
+  box-shadow: var(--bui-shadow-card);
+  font-style: normal;
+}
+
+#aiView .chat-msg.assistant.thinking .thinking-body {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+#aiView .dot-typing {
+  display: grid;
+  grid-template-columns: repeat(3, 4px);
+  column-gap: 2px;
+  width: 16px;
+  height: 16px;
+  align-items: start;
+  vertical-align: middle;
+  color: var(--bui-neutral-600);
+}
+
+#aiView .dot-typing span {
+  width: 4px;
+  height: 4px;
+  border-radius: 1px;
+  background: currentColor;
+  box-shadow: 0 6px 0 currentColor, 0 12px 0 currentColor;
+  opacity: 0.15;
+  animation: bui-dot-wave 0.96s ease-in-out infinite;
+  transform: none;
+}
+
+#aiView .dot-typing span:nth-child(2) { animation-delay: 0.12s; }
+#aiView .dot-typing span:nth-child(3) { animation-delay: 0.24s; }
+
+@keyframes bui-dot-wave {
+  0%, 100% { opacity: 0.15; }
+  35% { opacity: 1; }
+}
+
+#aiView .chat-msg.assistant.thinking .thinking-text,
+#aiView .chat-progress-text {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: transparent;
+  background-image: linear-gradient(
+    100deg,
+    var(--bui-neutral-500) 16%,
+    var(--bui-neutral-500) 38%,
+    var(--bui-neutral-900) 50%,
+    var(--bui-neutral-500) 62%,
+    var(--bui-neutral-500) 84%
+  );
+  background-position: 200% center;
+  background-size: 300% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  animation: bui-text-shimmer 3.4s linear infinite;
+  will-change: background-position;
+}
+
+#aiView .chat-msg.assistant.thinking .thinking-text {
+  animation-duration: 2.6s;
+}
+
+@keyframes bui-text-shimmer {
+  from { background-position: 200% center; }
+  to { background-position: -100% center; }
+}
+
+/* --------------------------------------------------------------------------
+   输入区上方：建议 chip / 生成阶段条 / 状态卡（都改成画布上的白卡片）
+   -------------------------------------------------------------------------- */
+
+#aiView .suggested-actions {
+  margin: 0;
+  padding: 0 2px;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+}
+
+#aiView .suggested-actions-title {
+  color: var(--bui-neutral-400);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+#aiView .suggested-actions-clear {
+  border-radius: 999px;
+  color: var(--bui-neutral-400);
+}
+
+#aiView .suggested-actions-clear:hover {
+  background: var(--bui-neutral-200);
+  color: var(--bui-neutral-800);
+}
+
+#aiView .quick-action-chip {
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--bui-white);
+  color: var(--bui-neutral-700);
+  font-weight: 500;
+  box-shadow: var(--bui-shadow-xs);
+  transition: background 0.15s, color 0.15s, box-shadow 0.15s;
+}
+
+#aiView .quick-action-chip:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--bui-white);
+  color: var(--bui-neutral-950);
+  box-shadow: var(--bui-shadow-sm);
+}
+
+#aiView .suggested-chip {
+  border-color: transparent;
+  background: var(--bui-white);
+}
+
+#aiView .chat-pipeline-sticky {
+  margin: 0;
+  padding: 7px 8px 7px 12px;
+  gap: 8px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--bui-white);
+  box-shadow: var(--bui-shadow-card);
+  color: var(--bui-neutral-600);
+}
+
+#aiView .chat-pipeline-sticky-label {
+  color: var(--bui-neutral-800);
+  font-weight: 500;
+  font-size: 12px;
+}
+
+#aiView .chat-pipeline-sticky-jump {
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--bui-accent-50);
+  color: var(--bui-accent-600);
+  font-size: 11.5px;
+  font-weight: 500;
+  transition: background 0.15s;
+}
+
+#aiView .chat-pipeline-sticky-jump:hover {
+  background: var(--bui-accent-100);
+}
+
+/* composer 上方 meta 卡（文档锁定 / 进度 / 附件 / 临时模型 / 待处理消息） */
+#aiView .chat-composer-stack {
+  gap: 8px;
+}
+
+#aiView .chat-composer-meta {
+  gap: 6px 8px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--bui-white);
+  box-shadow: var(--bui-shadow-card);
+}
+
+#aiView .chat-composer-meta-expand {
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--bui-neutral-100);
+  color: var(--bui-neutral-600);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+#aiView .chat-composer-meta-expand:hover {
+  border-color: transparent;
+  background: var(--bui-neutral-200);
+  color: var(--bui-neutral-950);
+}
+
+#aiView .chat-composer-meta-drawer {
+  border-top-color: var(--bui-neutral-200);
+}
+
+/* 工作中的锁定条：收成 meta 卡里的一行（去掉琥珀色底与边框） */
+#aiView .chat-composer-meta .doc-lock-banner--compact {
+  margin: 0;
+  padding: 2px 0;
+  gap: 6px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+}
+
+#aiView .doc-lock-banner--compact .doc-lock-icon {
+  width: 16px;
+  height: 16px;
+  color: var(--bui-neutral-500);
+}
+
+#aiView .doc-lock-banner--compact .doc-lock-compact-title {
+  color: var(--bui-neutral-800);
+  font-weight: 600;
+}
+
+#aiView .doc-lock-banner--compact .chat-progress-spinner {
+  border-color: var(--bui-neutral-200);
+  border-top-color: var(--bui-neutral-700);
+}
+
+#aiView .doc-lock-banner--compact .doc-lock-bar {
+  display: none;
+}
+
+#aiView .chat-progress--inline {
+  margin: 0;
+  padding: 2px 0 4px;
+  gap: 8px;
+}
+
+#aiView .chat-progress-spinner {
+  width: 13px;
+  height: 13px;
+  border: 1.6px solid var(--bui-neutral-200);
+  border-top-color: var(--bui-neutral-700);
+}
+
+#aiView .chat-progress-bar {
+  height: 2px;
+  border-radius: 999px;
+  background: var(--bui-neutral-200);
+}
+
+#aiView .chat-progress-bar-inner {
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgb(43 127 255 / 0) 0%, var(--bui-accent-500) 50%, rgb(43 127 255 / 0) 100%);
+}
+
+#aiView .chat-attachments {
+  margin: 0;
+  padding: 0;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+}
+
+#aiView .chat-attachments .chat-attach-chip {
+  border: 0;
+  border-radius: 10px;
+  background: var(--bui-neutral-100);
+}
+
+#aiView .chat-model-override-bar {
+  margin-bottom: 0;
+  background: var(--bui-neutral-100);
+  color: var(--bui-neutral-700);
+}
+
+#aiView .chat-model-override-label {
+  color: var(--bui-neutral-700);
+}
+
+#aiView .chat-model-override-clear {
+  color: var(--bui-neutral-500);
+}
+
+#aiView .chat-model-override-clear:hover {
+  background: var(--bui-neutral-200);
+}
+
+#aiView .revise-mode-bar,
+#aiView .skill-suggest-bar {
+  margin-bottom: 2px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--bui-neutral-100);
+}
+
+#aiView .revise-toggle-text,
+#aiView .skill-suggest-text {
+  color: var(--bui-neutral-600);
+}
+
+#aiView .revise-mode-content {
+  color: var(--bui-neutral-600);
+}
+
+#aiView .revise-toggle input:checked + .revise-toggle-track {
+  background: var(--bui-accent-600);
+}
+
+#aiView .revise-act-btn {
+  border-radius: 999px;
+}
+
+#aiView .skill-suggest-icon {
+  color: var(--bui-neutral-500);
+}
+
+#aiView .skill-suggest-btn {
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--bui-gradient-primary);
+  color: #fff;
+  font-weight: 500;
+}
+
+#aiView .skill-suggest-dismiss {
+  color: var(--bui-neutral-500);
+}
+
+#aiView .skill-suggest-dismiss:hover {
+  background: var(--bui-neutral-200);
+}
+
+#aiView .chat-context-btn {
+  border: 0;
+  background: var(--bui-neutral-100);
+  color: var(--bui-neutral-600);
+}
+
+#aiView .chat-context-btn:hover {
+  border-color: transparent;
+  background: var(--bui-neutral-200);
+  color: var(--bui-neutral-950);
+}
+
+#aiView .chat-followups {
+  margin: 0;
+  border: 0;
+  border-radius: 12px;
+  background: var(--bui-neutral-50);
+  box-shadow: var(--bui-shadow-card);
+}
+
+#aiView .chat-followup-row + .chat-followup-row {
+  border-top-color: var(--bui-neutral-200);
+}
+
+/* --------------------------------------------------------------------------
+   输入区：BoardUI AgentComposer —— 白色整圆角胶囊 + 圆形按钮 + 渐变发送键
+   -------------------------------------------------------------------------- */
+
+#aiView .chat-input-box {
+  position: relative;
+  border: 0;
+  border-radius: 22px;
+  background: var(--bui-white);
+  box-shadow: var(--bui-shadow-xs), 0 0 0 1px rgb(0 0 0 / 0.03);
+  transition: box-shadow 0.2s ease;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+#aiView .chat-input-box:focus-within {
+  border: 0;
+  box-shadow:
+    var(--bui-shadow-sm),
+    0 0 0 1px rgb(43 127 255 / 0.28),
+    0 0 0 4px rgb(43 127 255 / 0.08);
+}
+
+#aiView .chat-input-box.drag-over {
+  border: 0;
+  border-style: solid;
+  background: var(--bui-white);
+  box-shadow:
+    0 0 0 1.5px var(--bui-accent-500),
+    0 0 0 5px rgb(43 127 255 / 0.12);
+}
+
+#aiView .chat-input-box textarea {
+  padding: 12px 14px 4px;
+  color: var(--bui-neutral-950);
+  font-family: inherit;
+  font-size: 13.5px;
+  line-height: 1.55;
+  min-height: 46px;
+  /* rows=3 的原生高度略高；压到约两行，让窄侧栏里对话流多留空间（超出仍可内部滚动） */
+  height: 56px;
+}
+
+#aiView .chat-input-box textarea::placeholder {
+  color: var(--bui-neutral-400);
+}
+
+#aiView .chat-input-toolbar {
+  gap: 2px;
+  padding: 4px 8px 8px;
+}
+
+#aiView .chat-toolbar-btn {
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--bui-neutral-500);
+  transition: background 0.15s, color 0.15s, opacity 0.15s, box-shadow 0.15s;
+}
+
+#aiView .chat-toolbar-btn:hover:not(:disabled) {
+  background: var(--bui-neutral-100);
+  color: var(--bui-neutral-950);
+}
+
+#aiView .chat-toolbar-btn:active:not(:disabled) {
+  background: var(--bui-neutral-200);
+}
+
+#aiView .chat-toolbar-btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+#aiView .chat-toolbar-btn.active {
+  background: var(--bui-accent-50);
+  color: var(--bui-accent-600);
+}
+
+/* 附件「+」：BoardUI 的圆形加号按钮（白胶囊内侧的浅灰圆） */
+#aiView #chatAttachBtn {
+  background: var(--bui-neutral-100);
+  color: var(--bui-neutral-700);
+}
+
+#aiView #chatAttachBtn:hover:not(:disabled) {
+  background: var(--bui-neutral-200);
+  color: var(--bui-neutral-950);
+}
+
+#aiView .cap-badge {
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--bui-neutral-100);
+  color: var(--bui-neutral-500);
+}
+
+#aiView .cap-thinking {
+  height: 32px;
+  padding: 0 10px;
+  background: transparent;
+  color: var(--bui-neutral-500);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+#aiView .cap-thinking:hover {
+  background: var(--bui-neutral-100);
+  color: var(--bui-neutral-950);
+}
+
+/* 发送键：BoardUI 主按钮渐变 + 圆形 */
+#aiView .chat-send-btn {
+  background: var(--bui-gradient-primary);
+  color: #fff;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.2), 0 1px 2px rgb(21 93 252 / 0.25);
+}
+
+#aiView .chat-send-btn:hover:not(:disabled) {
+  background: var(--bui-gradient-primary-hover);
+  color: #fff;
+}
+
+#aiView .chat-send-btn:disabled {
+  opacity: 0.4;
+}
+
+/* 停止键：BoardUI 的中性圆钮（浅灰底 + 深灰图标） */
+#aiView .chat-stop-btn {
+  border: 0;
+  background: var(--bui-neutral-100);
+  color: var(--bui-neutral-800);
+}
+
+#aiView .chat-stop-btn:hover:not(:disabled) {
+  background: var(--bui-neutral-200);
+  color: var(--bui-neutral-950);
+}
+
+/* 生成中：沿胶囊描边跑一圈流光（ComposerLoader 的轻量 CSS 版） */
+@property --bui-orbit-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+#aiView .chat-input-box::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  padding: 1.5px;
+  border-radius: inherit;
+  background: conic-gradient(
+    from var(--bui-orbit-angle),
+    rgb(94 234 212 / 0) 0deg,
+    #5eead4 45deg,
+    #46baec 135deg,
+    #e633a4 225deg,
+    #00faa7 305deg,
+    rgb(0 250 167 / 0) 360deg
+  );
+  /* 只用 -webkit- 前缀这一套：新旧 Chromium 与 WKWebView 都认，且不会出现
+     「mask 简写被识别但 mask-composite 不被识别」时整块渐变盖住输入框的情况 */
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.45s ease;
+  animation: bui-orbit-spin 4.5s linear infinite;
+}
+
+#aiView .chat-input-box.is-busy::before {
+  opacity: 0.8;
+}
+
+@keyframes bui-orbit-spin {
+  to { --bui-orbit-angle: 360deg; }
+}
+
+/* --------------------------------------------------------------------------
+   入场动效：新挂载的消息行从轻微模糊 + 上移中软着陆（BoardUI 行级 blur-in）
+   -------------------------------------------------------------------------- */
+
+@keyframes bui-rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+    filter: blur(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+    filter: blur(0);
+  }
+}
+
+#aiView .chat-stream > * {
+  animation: bui-rise-in 0.34s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+
+/* --------------------------------------------------------------------------
+   prefers-reduced-motion：所有流光 / 点阵 / 入场动效回落到静态
+   -------------------------------------------------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  #aiView .chat-progress-text,
+  #aiView .chat-msg.assistant.thinking .thinking-text {
+    color: var(--bui-neutral-500);
+    background-image: none;
+    animation: none;
+  }
+
+  #aiView .dot-typing span {
+    animation: none;
+    opacity: 0.55;
+  }
+
+  #aiView .chat-input-box::before {
+    animation: none;
+    opacity: 0 !important;
+  }
+
+  #aiView .chat-stream > * {
+    animation: none;
+  }
+
+  #aiView .chat-empty-guide button:hover,
+  #aiView .chat-jump-latest:hover {
+    transform: none;
+  }
+}
