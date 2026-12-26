@@ -9,6 +9,8 @@
 
 <p>
   <a href="https://wps-ai.llteac.cn/download"><img src="https://img.shields.io/badge/version-1.4.9-155dfc?style=flat-square" alt="版本 1.4.9" /></a>
+  <a href="https://github.com/lewis-hui1202/WPS-AI"><img src="https://img.shields.io/badge/GitHub-WPS--AI-181717?style=flat-square&logo=github" alt="GitHub" /></a>
+  <a href="https://gitee.com/lvjinhui/wps-ai"><img src="https://img.shields.io/badge/Gitee-wps--ai-C71D23?style=flat-square&logo=gitee" alt="Gitee" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-16a34a?style=flat-square" alt="许可协议: MIT" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-334155?style=flat-square" alt="支持平台" />
   <img src="https://img.shields.io/badge/WPS-文字%20%C2%B7%20表格%20%C2%B7%20演示%20%C2%B7%20PDF-dc2626?style=flat-square" alt="WPS 四端" />
@@ -17,6 +19,8 @@
 
 <p>
   <a href="https://wps-ai.llteac.cn/download"><strong>立即下载</strong></a> ·
+  <a href="https://github.com/lewis-hui1202/WPS-AI">GitHub</a> ·
+  <a href="https://gitee.com/lvjinhui/wps-ai">Gitee</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#核心特性">核心特性</a> ·
   <a href="#四端宿主能力">四端能力</a> ·
@@ -229,6 +233,10 @@ node tools/build-variants.js --out "$HOME/.lingxi-ai" --port 3889
 ---
 
 ## 反馈与交流
+
+开源地址：
+- **GitHub**：[github.com/lewis-hui1202/WPS-AI](https://github.com/lewis-hui1202/WPS-AI)（[Issues](https://github.com/lewis-hui1202/WPS-AI/issues)）
+- **Gitee**：[gitee.com/lvjinhui/wps-ai](https://gitee.com/lvjinhui/wps-ai)（[Issues](https://gitee.com/lvjinhui/wps-ai/issues)）
 
 微信扫码关注公众号，回复 **`ai`** 获取粉丝群入口：
 

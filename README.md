@@ -9,6 +9,8 @@
 
 <p>
   <a href="https://wps-ai.llteac.cn/download"><img src="https://img.shields.io/badge/version-1.4.9-155dfc?style=flat-square" alt="Version 1.4.9" /></a>
+  <a href="https://github.com/lewis-hui1202/WPS-AI"><img src="https://img.shields.io/badge/GitHub-WPS--AI-181717?style=flat-square&logo=github" alt="GitHub" /></a>
+  <a href="https://gitee.com/lvjinhui/wps-ai"><img src="https://img.shields.io/badge/Gitee-wps--ai-C71D23?style=flat-square&logo=gitee" alt="Gitee" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-16a34a?style=flat-square" alt="License: MIT" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-334155?style=flat-square" alt="Platforms" />
   <img src="https://img.shields.io/badge/WPS-Writer%20%C2%B7%20ET%20%C2%B7%20WPP%20%C2%B7%20PDF-dc2626?style=flat-square" alt="WPS Hosts" />
@@ -17,6 +19,8 @@
 
 <p>
   <a href="https://wps-ai.llteac.cn/download"><strong>Download</strong></a> ·
+  <a href="https://github.com/lewis-hui1202/WPS-AI">GitHub</a> ·
+  <a href="https://gitee.com/lvjinhui/wps-ai">Gitee</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#features">Features</a> ·
   <a href="#host-capabilities">Hosts</a> ·
@@ -229,6 +233,10 @@ node tools/build-variants.js --out "$HOME/.lingxi-ai" --port 3889
 ---
 
 ## Feedback & Support
+
+Source repositories:
+- **GitHub:** [github.com/lewis-hui1202/WPS-AI](https://github.com/lewis-hui1202/WPS-AI) ([Issues](https://github.com/lewis-hui1202/WPS-AI/issues))
+- **Gitee:** [gitee.com/lvjinhui/wps-ai](https://gitee.com/lvjinhui/wps-ai) ([Issues](https://gitee.com/lvjinhui/wps-ai/issues))
 
 Scan the QR code in WeChat, follow the official account, and reply **`ai`** to join the community group:
 
